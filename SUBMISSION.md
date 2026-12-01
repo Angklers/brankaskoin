@@ -2,19 +2,16 @@
 
 Hackathon: **Terminal 3 Build+Scale Agent Micro Grant** ($1,800, Top 2;
 deadline 24 Dec 2026 22:59 WIB).
-Repo: _TODO — belum dibuat (usulan nama: `brankaskoin`)_
-Video: _TODO — belum dibuat (tautan langsung `https://raw.githubusercontent.com/...`, validator menolak blob GitHub)_
-Live demo (bot Telegram): _TODO — belum di-deploy (Vercel, `https://<domain>/webhook`)_
-Kartu agen (ERC-8004, publik): _TODO — belum dibuat (`https://cn-api.sg.testnet.t3n.terminal3.io/api/agent-card/<agent-did>`)_
+Repo: https://github.com/Angklers/brankaskoin (publik)
+Video: _TODO — sedang dibuat (`out/demo.mp4`, tautan langsung `https://raw.githubusercontent.com/Angklers/brankaskoin/main/out/demo.mp4`; validator menolak blob GitHub)_
+Live demo (bot Telegram): https://brankaskoin.vercel.app — bot **@BrankasKoinBot**, `/portofolio` terverifikasi live 1 Des 2026 ~14.16 WIB
+Kartu agen (ERC-8004, publik): https://cn-api.sg.testnet.t3n.terminal3.io/api/agent-card/did:t3n:3475b63e79228ef0f8f48a974f05fc74726f84d9
 DoraHacks Build URL: _TODO — submit setelah batas 3-BUIDL lepas (~6 Des 21.12 WIB)_
 
-> STATUS DRAF (1 Des 2026): semua yang bisa disiapkan tanpa mengubah
-> state eksternal sudah siap — kartu draf (`agent-card.json`), skrip setup
-> org+agen (`scripts/org-agent-setup.mjs`, `--dry-run` lolos), jalur
-> `invoke()` bot (`src/t3n-agent.js`), entry Vercel (`api/index.js` +
-> `vercel.json`). Yang masih menunggu Angga: nama org/agen, jumlah dana
-> awal agen, deskripsi kartu final, rute eksekusi (OTP vs kunci privat),
-> nama repo + narasi video (docs/NEXT-STEPS.md §10).
+> STATUS (1 Des 2026): semua live — kontrak v0.4.0 id 1229, org + agen +
+> kartu ERC-8004, delegasi portfolio+check+balances, bot @BrankasKoinBot
+> di Vercel, `/portofolio` terverifikasi live. Sisa: video demo + submit
+> Build (setelah ~6 Des) + langkah Visibility (X + Telegram).
 
 ## Tagline
 
@@ -54,17 +51,34 @@ How it works:
 
 - Tenant: `did:t3n:1e09f0a27a0f586c3b6708d433f1f8a2d1b6c063`
   (label `testnet-dev`, status `active`)
-- Kontrak `brankaskoin-vault` **v0.3.0, id 1226**,
+- Kontrak `brankaskoin-vault` **v0.4.0, id 1229**,
   nama `z:1e09f0a27a0f586c3b6708d433f1f8a2d1b6c063:brankaskoin-vault`
-  (v0.1.0 = id 1224, v0.2.0 = id 1225, keduanya superseded)
+  (v0.3.0 = id 1226, v0.2.0 = id 1225, v0.1.0 = id 1224, semua superseded).
+  Fungsi baru v0.4.0: **`balances`** — saldo saja tanpa fetch harga,
+  tahan rate limit CMC (Keyless `listings/latest` sempat 429 dan membuat
+  `portfolio` gagal `fuel_exhausted`).
 - **Live `portfolio` call BERHASIL 1 Des 2026 ~09.47 WIB**
   (`out/live-portfolio.json`): **244 aset, total Rp3.291.687.580**,
   `total_change_24h_pct` 0,94%, exchange Binance (testnet),
   `key_fingerprint` = fingerprint kunci testnet. Self-grant terpasang
-  (`portfolio` + `check`; `testnet.binance.vision` +
+  (`portfolio` + `check` + `balances`; `testnet.binance.vision` +
   `pro-api.coinmarketcap.com`).
-- Agen publik + kartu ERC-8004: _TODO — dibuat setelah keputusan Angga
-  (skrip siap: `scripts/org-agent-setup.mjs`)_
+- **Live `balances` via agen BERHASIL 1 Des 2026 ~11.31 WIB**
+  (`out/invoke-v040-verified.json`): **517 aset**, exchange Binance,
+  fingerprint kunci testnet, tanpa harga (`hasPrices: false`).
+- **Org + agen + kartu ERC-8004 LIVE 1 Des 2026 ~10.04 WIB:**
+  org `did:t3n:23e9ee6a457456177db61f7f23586a58a96bd6e3` ("BrankasKoin"),
+  agen `did:t3n:3475b63e79228ef0f8f48a974f05fc74726f84d9` ("BrankasKoin"),
+  kartu: https://cn-api.sg.testnet.t3n.terminal3.io/api/agent-card/did:t3n:3475b63e79228ef0f8f48a974f05fc74726f84d9
+- **Delegasi agen:** `portfolio` + `check` + `balances` atas kontrak
+  v0.4.0, s.d. 1 Mar 2027. Dana agen 3.550 kredit (50 + 500 + 3.000);
+  tiap `/portofolio` ≈ 100 kredit.
+- **Bot @BrankasKoinBot LIVE di Vercel** (https://brankaskoin.vercel.app,
+  `/health` mode `t3n-agent`): **`/portofolio` TERVERIFIKASI LIVE
+  1 Des 2026 ~14.16 WIB** — total + top-10 aset (BTC 1 @ Rp1.114.405.169
+  ▲1,06%, USDC/USDT/TUSD/FDUSD 10.000 @ ~Rp18.3xx, PAXG 1, ETH 1,
+  ZEC 1 ▲10,17%, JST 3.554). Pesan dibatasi top-10 karena Telegram
+  menolak >4096 karakter (render 517 aset = ~36 ribu karakter).
 
 ### What we learned — the sealed-key design
 
@@ -80,13 +94,12 @@ deterministic cluster time. The secret never leaves the enclave.
 
 ```bash
 npm install
-npm test        # unit tests — harus semua lolos
+npm test        # unit tests — harus semua lolos (86/86)
 npm run demo    # demo lokal end-to-end (mock balances + mock prices)
 # Live (butuh login email-OTP + kode 1 menit dari Angga):
-node scripts/live-run-grant.mjs   # register v0.3.0 + self-grant + portfolio live
-# Setup org + agen (MENUNGGU keputusan Angga — mengubah state eksternal):
+node scripts/live-run-grant.mjs   # register v0.4.0 + self-grant + balances live
+# Setup org + agen (sudah live — jangan jalankan ulang tanpa --org-did):
 node scripts/org-agent-setup.mjs --dry-run   # rencana saja, tanpa perubahan
-node scripts/org-agent-setup.mjs             # org -> agen -> dana -> kartu -> publish
 ```
 
 ### Contacts
@@ -96,8 +109,9 @@ Telegram 085646316049 (primary), Discord Angklers (backup). Solo builder.
 ### Traction & visibility (T3: Traction 80% / Visibility 20%)
 
 - Traction: dihitung dari kredit yang dikonsumsi di seluruh DID unik +
-  dashboard/analytics yang disubmit. _TODO — distribusi setelah deploy:
-  audiens Telegram SinyalKoin adalah jalur paling masuk akal._
+  dashboard/analytics yang disubmit. Agen sudah mengonsumsi kredit lewat
+  invoke live (`balances` + `check` per `/portofolio`, ~100 kredit).
+  Distribusi: bot @BrankasKoinBot (Telegram) + repo publik.
 - Visibility: follow X `@terminal3io`, gabung
   `https://t.me/terminal3developer`, tag `@terminal3io` di postingan.
-  _TODO — belum dilakukan._
+  _TODO — belum dilakukan (langkah manual dari akun Angga)._

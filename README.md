@@ -12,24 +12,26 @@ aggregates (total value, per-asset values, alerts) leave the enclave.
 Front-end: a Telegram bot in Indonesian (same proven pattern as SinyalKoin:
 Node + Telegram Bot API + CoinMarketCap prices in IDR).
 
-## What runs where (honest status, stage 2 — 30 Nov 2026)
+## What runs where (honest status, live — 1 Des 2026)
 
 | Piece | Status |
 |---|---|
 | Portfolio math, alerts, bot commands, CMC client | ✅ Runs locally, tested (see below) |
 | Local demo end-to-end (mock balances + mock prices) | ✅ Runs, transcript in `out/local-demo.log` |
 | Sealed-key flow (fingerprint + secret reference only) | ✅ Implemented + tested; local vault is a **test-only stand-in, NOT a TEE** |
-| Node tests | ✅ `npm test` 54/54 pass (43 baseline + 11 baru: kartu draf, setup helpers, jalur invoke agen) |
-| Rust vault contract (`contracts/brankaskoin-vault`) | ✅ `cargo test` 10/10 pass; WASM component **built** (`target/wasm32-wasip2/release/brankaskoin_vault.wasm`, 258.550 byte, valid component-model, exports store/portfolio/check/forget). v0.1.0 (production host) registered on T3N as id 1224; v0.2.0 retargets the balance host to Binance testnet — see "Live run — retarget to testnet" below |
-| T3N wiring (`src/t3n.js`) | ✅ Verified against the installed SDK v5.44.1 types (TenantClient construction, positional `entrySet`, string version, `{ only: [...] }` map ACLs); quickstart smoke-tested to the key gate — throws `T3nNotConfigured` before any SDK import when no key is set. Email-OTP path added 30 Nov 2026 (`connectT3nOtp` + `createFileOtpCodeReader`, see "Live run" below) |
+| Node tests | ✅ `npm test` **86/86 pass** (incl. regression test: render 517 aset < 4096 karakter Telegram) |
+| Rust vault contract (`contracts/brankaskoin-vault`) | ✅ `cargo test` **13/13 pass**; WASM component **built** (262.261 byte, exports store/portfolio/**balances**/check/forget). **v0.4.0 registered on T3N as id 1229** (v0.3.0 = id 1226, v0.2.0 = id 1225, v0.1.0 = id 1224, all superseded) |
+| T3N wiring (`src/t3n.js`) | ✅ Verified against the installed SDK v5.44.1 types; email-OTP login (`connectT3nOtp`) — code TTL 1 minute |
 | HMAC design question | ✅ Answered (see below) — Binance only, signed in-contract |
-| Real TEE execution on T3N | ✅ Live OTP run succeeded 1 Dec 2026 ~00:10 WIB (see below): authenticated as `did:t3n:1e09f0a27a0f586c3b6708d433f1f8a2d1b6c063`, vault contract registered (id 1224), vault + secrets maps created. The ETH-private-key path stays blocked (surrogate cannot serve as a private key). No TEE hardware on this VM either — real enclave execution happens on T3N nodes |
-| `quickstart.ts` against T3N testnet | ⏳ Via the OTP path below (Eth path blocked: surrogate problem) |
-| Live `portfolio` call (TEE) | ✅ **BERHASIL 1 Des 2026 ~09.47 WIB** (`out/live-portfolio.json`, diverifikasi ulang saat riset NEXT-STEPS): 244 aset, total **Rp3.291.687.580**, `total_change_24h_pct` 0,94%, exchange Binance testnet, self-grant terpasang, kontrak v0.3.0 id 1226 |
-| Public agent registration (ERC-8004 card) | ⏳ **Draf siap** (1 Des 2026, `agent-card.json` + `scripts/org-agent-setup.mjs`, `--dry-run` lolos) — menunggu keputusan Angga (nama org/agen, dana, deskripsi kartu; lihat "Agen publik" di bawah) |
-| Bot via agen (`invoke()`) | ⏳ Jalur kode siap (`src/t3n-agent.js` + wiring di `src/server.js`, mode `t3n-agent` bila `T3N_AGENT_API_KEY` diset) — belum ada apiKey agen (dibuat langkah org+agen di atas) |
-| Deploy bot (Vercel) | ⏳ Entry siap (`api/index.js` + `vercel.json`, pola SinyalKoin) — belum di-deploy (butuh `T3N_AGENT_API_KEY` + webhook) |
-| DoraHacks registration / submission | ⏳ Stage 3 (deadline 24 Dec — after the 3-BUIDL limit lifts ~6 Dec, so no slot problem) |
+| Real TEE execution on T3N | ✅ Live: tenant `did:t3n:1e09f0a27a0f586c3b6708d433f1f8a2d1b6c063`, contract v0.4.0 id 1229, vault + secrets maps, self-grant portfolio+check+balances |
+| Live `portfolio` call (TEE) | ✅ **BERHASIL 1 Des 2026 ~09.47 WIB** (`out/live-portfolio.json`): 244 aset, total **Rp3.291.687.580**, +0,94% 24 jam, Binance testnet |
+| Live `balances` call via agent (TEE, no prices) | ✅ **BERHASIL 1 Des 2026 ~11.31 WIB** (`out/invoke-v040-verified.json`): **517 aset**, exchange Binance, fingerprint kunci testnet — tahan rate limit CMC karena tanpa fetch harga |
+| Public agent registration (ERC-8004 card) | ✅ **LIVE 1 Des 2026 ~10.04 WIB**: org `did:t3n:23e9ee6a457456177db61f7f23586a58a96bd6e3` ("BrankasKoin"), agen `did:t3n:3475b63e79228ef0f8f48a974f05fc74726f84d9` ("BrankasKoin"), kartu published: https://cn-api.sg.testnet.t3n.terminal3.io/api/agent-card/did:t3n:3475b63e79228ef0f8f48a974f05fc74726f84d9 |
+| Agent delegation + funding | ✅ Delegasi **portfolio+check+balances** v0.4.0 (s.d. 1 Mar 2027); dana agen **3.550 kredit** (50 + 500 + 3.000 top-up; saldo pemilik ~6.450). Tiap `/portofolio` ≈ 100 kredit (check + balances) |
+| Bot via agen (`invoke()`) | ✅ **LIVE**: mode `t3n-agent`, `invokeCheck` (seal gate via TEE) + `invokeBalances` (holdings tanpa harga) + harga IDR via CMC di Vercel |
+| Deploy bot (Vercel) | ✅ **LIVE**: https://brankaskoin.vercel.app (`/health` mode `t3n-agent`, vault `t3n-tee`), webhook `https://brankaskoin.vercel.app/webhook`, bot Telegram **@BrankasKoinBot** |
+| `/portofolio` end-to-end (bot) | ✅ **TERVERIFIKASI LIVE 1 Des 2026 ~14.16 WIB** (Angga, Telegram): total + top-10 aset (BTC 1 @ Rp1.114.405.169 ▲1,06%, USDC/USDT/TUSD/FDUSD 10.000, PAXG 1, ETH 1, ZEC 1 ▲10,17%, JST 3.554). Pesan dibatasi top-10 karena Telegram menolak >4096 karakter (render 517 aset = ~36 ribu karakter — bug yang diperbaiki 1 Des, commit 5878d2f) |
+| DoraHacks registration / submission | ⏳ Submit Build setelah batas 3-BUIDL lepas (~6 Des 21.12 WIB); deadline 24 Des — tidak terblokir |
 
 ## Live run attempt — 30 Nov 2026 (blocked, verified)
 
@@ -139,63 +141,27 @@ total Rp3.291.687.580**, `total_change_24h_pct` 0,94%, exchange Binance
 id 1226 adalah versi berjalan; v0.1.0 (id 1224) dan v0.2.0 (id 1225)
 superseded.
 
-## Agen publik (org + kartu ERC-8004) — draf siap, menunggu Angga
+## Agen publik (org + kartu ERC-8004) — ✅ LIVE 1 Des 2026
 
-Riset lengkap: `docs/NEXT-STEPS.md` (1 Des 2026). Yang sudah disiapkan
-(tanpa mengubah state eksternal apa pun):
+- **Org:** `did:t3n:23e9ee6a457456177db61f7f23586a58a96bd6e3` ("BrankasKoin")
+- **Agen:** `did:t3n:3475b63e79228ef0f8f48a974f05fc74726f84d9` ("BrankasKoin", keyId `a758fd33a32354e2`)
+- **Kartu ERC-8004 (publik):** https://cn-api.sg.testnet.t3n.terminal3.io/api/agent-card/did:t3n:3475b63e79228ef0f8f48a974f05fc74726f84d9
+- **Delegasi:** agen di-grant `portfolio` + `check` + `balances` atas kontrak v0.4.0 (id 1229), berlaku s.d. 1 Mar 2027 (90 hari). Tanpa grant, `invoke()` agen ditolak `function_not_delegated`. Kartu ≠ izin.
+- **Dana agen:** 3.550 kredit total (50 awal + 500 top-up + 3.000 top-up 1 Des). Tiap `/portofolio` ≈ 100 kredit (check + balances). Saldo pemilik ~6.450 kredit. Top-up via `scripts/fund-agent-diagnose.mjs --topup-credits N` (butuh login email-OTP, kode 1 menit).
+- **`src/t3n-agent.js`** — jalur panggil agen untuk bot: `invoke()` stateless (`POST /api/invoke` + header `X-T3N-Api-Key`, `pii_did` = data owner). `src/server.js` memakai jalur ini bila `T3N_AGENT_API_KEY` diset (mode `t3n-agent` di `/health`). `pii_did` v1 = DID tenant Angga (demo satu pengguna); multi-user butuh tenant + grant per pengguna (NEXT-STEPS §10 #9).
+- **Fungsi `balances` (v0.4.0):** mengembalikan saldo saja tanpa fetch harga — tahan rate limit CMC (Keyless `listings/latest` sempat 429 dan membuat `portfolio` gagal `fuel_exhausted`). Harga IDR dihitung bot di Vercel via CMC (Keyless; Pro opsional via `CMC_API_KEY`). Pesan `/portofolio` dibatasi top-10 aset karena Telegram menolak >4096 karakter.
 
-- **`agent-card.json`** — draf kartu ERC-8004 (`registration-v1`): nama
-  **BrankasKoin** (PLACEHOLDER — menunggu konfirmasi Angga), deskripsi
-  Bahasa Indonesia, services **DID-only** (v1, tanpa A2A/MCP),
-  `x402Support: false` (keputusan masih terbuka), `active: true`,
-  `supportedTrust: ["tee-attestation"]`, 564 byte final (< 16 KiB).
-  Endpoint DID masih `did:t3n:PENDING_AGENT_DID` — diganti otomatis
-  dengan DID agen asli saat setup. Key `_draft` di file ini menandai
-  semua placeholder; skrip setup menghapusnya sebelum publish.
-- **`scripts/org-agent-setup.mjs`** — setup org + agen + kartu, rute B
-  (SDK via login email-OTP, pola yang sama dengan
-  `scripts/live-run-grant.mjs`; BUKAN CLI kunci privat):
-  `myOrgs()` guard dulu (org tidak idempotent — bila sudah ada org,
-  skrip berhenti dan minta `--org-did`) → `createOrganisation` →
-  `createAgent` **tanpa** `initialCredits` → `fundAgent` dari saldo
-  pribadi (default **50 kredit**, bisa diubah `--fund-credits`) →
-  `agentCardSet` → `agentCardPublish` → verifikasi publik
-  `GET /api/agent-card/<did>`. Cek dulu:
-  `node scripts/org-agent-setup.mjs --dry-run` (tidak memanggil SDK,
-  tidak mengirim OTP). Hasil ditulis ke `out/org-agent-setup.json`
-  (DID org, DID agen, keyId — **TANPA apiKey**).
-- **`src/t3n-agent.js`** — jalur panggil agen untuk bot: `invoke()`
-  stateless (`POST /api/invoke` + header `X-T3N-Api-Key`, `pii_did` =
-  data owner). `src/server.js` memakai jalur ini bila
-  `T3N_AGENT_API_KEY` diset (mode `t3n-agent` di `/health`); tanpa itu,
-  perilaku lama tidak berubah (holdings mock). `pii_did` v1 = DID tenant
-  Angga (demo satu pengguna); id Telegram (`tg:<id>`) BUKAN DID T3N dan
-  tidak bisa jadi `pii_did` — multi-user butuh tenant + grant per
-  pengguna (NEXT-STEPS §10 #9).
+**Peringatan apiKey agen:** `createAgent` mengembalikan `t3n_key_...` tepat sekali dan TIDAK bisa dilihat ulang / di-regenerate. Kunci ini tersimpan di env Vercel (`T3N_AGENT_API_KEY`) dan sudah dibersihkan dari log lokal (`out/org-agent-setup-run2.log`, 1 Des 2026). Jangan pernah ke repo, log, atau chat. Hilang = buat agen baru.
 
-**Peringatan apiKey agen:** `createAgent` mengembalikan `t3n_key_...`
-tepat sekali. Skrip mencetaknya SEKALI ke stdout dengan peringatan —
-simpan SEGERA ke Secure Vault (seperti konektor `custom.terminal3`).
-Jangan pernah ke repo, log, atau chat. Hilang = buat agen baru.
+Riset lengkap: `docs/NEXT-STEPS.md` (1 Des 2026). Skrip: `scripts/org-agent-setup.mjs`, `scripts/delegate-agent.mjs`, `scripts/fund-agent-diagnose.mjs`.
 
-**Langkah setelah setup (bukan bagian skrip):** delegasi member — grant
-`portfolio` + `check` ke agen atas kontrak vault (NEXT-STEPS §5).
-Tanpa grant, `invoke()` agen ditolak `function_not_delegated`. Kartu ≠ izin.
+## Deploy bot (Vercel) — ✅ LIVE
 
-## Deploy bot (Vercel) — entry siap, belum di-deploy
-
-Pola SinyalKoin (`~/workspace/cmc-api-hackathon/`): `api/index.js`
-(serverless entry — default export HARUS function/server, pelajaran
-SinyalKoin) + `vercel.json` (rewrite semua rute → `/api/index`). Push ke
-GitHub → Vercel auto-redeploy (rute deploy via MCP rusak: `list_projects`
-403). Env vars di Vercel: `TELEGRAM_BOT_TOKEN` (sudah ada),
-`T3N_AGENT_API_KEY` (baru, secret — dari Secure Vault),
-`T3N_TENANT_DID` (opsional), `CMC_API_KEY` (opsional, mode Pro),
-`WEBHOOK_URL` (`https://<domain>/webhook`). Setelah deploy, set webhook
-Telegram ke `<domain>/webhook` — di Vercel bot berjalan via webhook,
-BUKAN polling. Caveat yang sama seperti SinyalKoin: scheduler alert
-60 detik + `AlertStore` in-memory tidak persist antar invokasi
-serverless — alert one-shot bisa hilang saat fungsi dingin.
+- **URL:** https://brankaskoin.vercel.app (`/health` → `{"ok":true,"mode":"t3n-agent","vault":"t3n-tee"}`)
+- **Bot Telegram:** **@BrankasKoinBot** (id 9289960348), webhook `https://brankaskoin.vercel.app/webhook`
+- **Env vars (production, terenkripsi):** `TELEGRAM_BOT_TOKEN`, `T3N_AGENT_API_KEY` (secret agen), `WEBHOOK_URL`. `CMC_API_KEY` opsional (mode Pro); tanpa itu Keyless. `T3N_TENANT_DID` opsional (default = DID tenant).
+- Pola SinyalKoin: `api/index.js` (serverless entry — default export HARUS function/server) + `vercel.json` (rewrite semua rute → `/api/index`). Push ke GitHub → Vercel auto-redeploy. Rute deploy via MCP rusak (`list_projects` 403) — deploy lewat dashboard / import GitHub, env var via konektor REST `custom.vercel`.
+- Caveat: scheduler alert 60 detik + `AlertStore` in-memory tidak persist antar invokasi serverless — alert one-shot bisa hilang saat fungsi dingin. `/portofolio` dibatasi top-10 aset (Telegram batas 4096 karakter).
 
 ## Quick start (local demo, mock data only)
 
