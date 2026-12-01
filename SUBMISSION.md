@@ -3,15 +3,15 @@
 Hackathon: **Terminal 3 Build+Scale Agent Micro Grant** ($1,800, Top 2;
 deadline 24 Dec 2026 22:59 WIB).
 Repo: https://github.com/Angklers/brankaskoin (publik)
-Video: _TODO — sedang dibuat (`out/demo.mp4`, tautan langsung `https://raw.githubusercontent.com/Angklers/brankaskoin/main/out/demo.mp4`; validator menolak blob GitHub)_
+Video: https://raw.githubusercontent.com/Angklers/brankaskoin/main/out/demo.mp4 (100 detik, 1280x720, h264; commit dc1386c, terverifikasi byte-identik)
 Live demo (bot Telegram): https://brankaskoin.vercel.app — bot **@BrankasKoinBot**, `/portofolio` terverifikasi live 1 Des 2026 ~14.16 WIB
 Kartu agen (ERC-8004, publik): https://cn-api.sg.testnet.t3n.terminal3.io/api/agent-card/did:t3n:3475b63e79228ef0f8f48a974f05fc74726f84d9
 DoraHacks Build URL: _TODO — submit setelah batas 3-BUIDL lepas (~6 Des 21.12 WIB)_
 
 > STATUS (1 Des 2026): semua live — kontrak v0.4.0 id 1229, org + agen +
 > kartu ERC-8004, delegasi portfolio+check+balances, bot @BrankasKoinBot
-> di Vercel, `/portofolio` terverifikasi live. Sisa: video demo + submit
-> Build (setelah ~6 Des) + langkah Visibility (X + Telegram).
+> di Vercel, `/portofolio` terverifikasi live, video demo sudah di repo.
+> Sisa: submit Build (setelah ~6 Des) + langkah Visibility (X + Telegram).
 
 ## Tagline
 
