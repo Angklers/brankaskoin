@@ -35,6 +35,12 @@ interface contracts {
   // Compute the portfolio inside the enclave and return aggregates only
   // (per-asset IDR values + total). Never returns a key or a secret.
   portfolio: func(req: generic-input) -> result<list<u8>, string>;
+  // Balances only (symbol + amount) — no prices, no CMC call. The bot
+  // recomputes IDR prices itself (CMC Pro on Vercel), so the enclave
+  // never touches the price source on this path. Added in v0.4.0: the
+  // keyless price source rate-limits (HTTP 429), and `portfolio`'s
+  // retries then burn the call's fuel budget (fuel_exhausted).
+  balances:  func(req: generic-input) -> result<list<u8>, string>;
   // Yes/no answers about the calling customer's portfolio. Never a value.
   check:     func(req: generic-input) -> result<list<u8>, string>;
   // The customer deletes their own seal. Refused on a delegated call.

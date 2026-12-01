@@ -31,6 +31,11 @@
 //! (needs an API key since ~Dec 2026), so `fetch_prices` now reads the
 //! keyless `listings/latest` endpoint (limit 500, convert=IDR) with up to
 //! 3 retries, first-match-per-symbol dedupe (see `logic::parse_listings_prices`).
+//! v4 (0.4.0) adds `balances`: raw holdings only (symbol + amount), no
+//! price fetch and no CMC call — the bot prices holdings itself via CMC Pro
+//! on Vercel, so /portofolio works even when the keyless price source is
+//! rate-limited (HTTP 429, verified live 1 Des 2026; `portfolio`'s retries
+//! then burn the call's fuel budget -> HTTP 400 fuel_exhausted).
 
 extern crate alloc;
 
@@ -250,6 +255,21 @@ mod guest {
                 "unpriced": totals.unpriced,
                 "custom": { "vault_op": "portfolio" },
             }))
+        }
+
+        fn balances(req: GenericInput) -> Result<Vec<u8>, String> {
+            let _ = req;
+            let key = logic::subject_key(tenant_context::calling_user_did().as_deref()).map_err(|e| e.to_string())?;
+            let bytes = kv_store::get(&vault_map(), &key)?.ok_or_else(|| VaultError::NoRecord.to_string())?;
+            let seal: KeySeal =
+                serde_json::from_slice(&bytes).map_err(|_| VaultError::CorruptRecord.to_string())?;
+            let balances = fetch_balances(&seal)?;
+            // NO price fetch, NO CMC call: the bot prices these holdings
+            // itself (CMC Pro on Vercel). This is the path /portofolio uses,
+            // so it keeps working when the keyless price source is
+            // rate-limited (HTTP 429 -> retries -> fuel_exhausted on `portfolio`).
+            logging::info("balances: holdings read (no prices)")?;
+            reply(logic::balances_reply(&seal, &balances))
         }
 
         fn check(req: GenericInput) -> Result<Vec<u8>, String> {

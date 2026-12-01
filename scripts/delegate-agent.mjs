@@ -8,16 +8,16 @@
  *
  * Urutan (docs/NEXT-STEPS.md §5, persis):
  *   login email-OTP (rute B) -> updateMemberDelegation(fanOutGrant(...))
- *   -> checkDelegation() -> invoke() portfolio percobaan (bila apiKey ada).
+ *   -> checkDelegation() -> invoke() balances percobaan (bila apiKey ada).
  *
  * Grant yang diberikan — HANYA ini, tidak lebih:
  *   grantee       DID agen (dari out/org-agent-setup.json)
  *   contract_id   z:<tid>:brankaskoin-vault (kanonis; "*" TIDAK mencakup
  *                 kontrak tenant, jadi harus nama persis)
- *   function      SATU baris per fungsi: `portfolio`, `check` (dua baris)
+ *   function      SATU baris per fungsi: `portfolio`, `check`, `balances` (tiga baris)
  *   scopes        read-only atas map `vault` + `secrets`
  *                 (readOnlyScopes — hanya "read" yang ditegakkan node)
- *   version_req   "0.3.0" (dikunci ke versi yang sudah terbukti live)
+ *   version_req   "0.4.0" (dikunci ke versi yang sudah terbukti live)
  *   allowed_hosts ["testnet.binance.vision", "pro-api.coinmarketcap.com"]
  *   window        90 hari dari sekarang (valid_from_secs / valid_until_secs);
  *                 grant kedaluwarsa setelah 90 hari secara default — perbarui
@@ -40,8 +40,10 @@
  *      meski grant sudah benar (pola yang sama terlihat di
  *      scripts/live-run-grant.mjs: delegation-check authorised:false
  *      sementara panggilan portfolio tetap jalan). Bukan gate kegagalan.
- *   2. invoke() portfolio via apiKey agen — GROUND TRUTH: HTTP 200 +
- *      agregat portfolio berarti grant + egress jalan end-to-end.
+ *   2. invoke() balances via apiKey agen — GROUND TRUTH: HTTP 200 +
+ *      holdings berarti grant + egress jalan end-to-end. `balances`
+ *      dipakai sebagai ground truth (bukan `portfolio`): ia tidak
+ *      menyentuh sumber harga, jadi tidak terpengaruh rate limit CMC.
  *      403 di sini ambigu (tidak-didelegasi vs kredit agen habis) —
  *      bedakan dengan hasil checkDelegation().
  *
@@ -63,7 +65,7 @@
  *     [--owner-did did:t3n:...] [--expiry-days 90]
  *     [--out out/delegate-agent.json] [--email angklers@gmail.com]
  *   T3N_AGENT_API_KEY=t3n_key_... node scripts/delegate-agent.mjs
- *     (bila mau sekaligus uji invoke() portfolio lewat agen)
+ *     (bila mau sekaligus uji invoke() balances lewat agen)
  *
  * Login memakai pola yang sama dengan scripts/live-run-grant.mjs dan
  * scripts/org-agent-setup.mjs: connectT3nOtp + createFileOtpCodeReader
@@ -79,10 +81,10 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { connectT3nOtp, createFileOtpCodeReader } from '../src/t3n.js';
-import { invokePortfolio, T3N_NODE_URL } from '../src/t3n-agent.js';
+import { invokeBalances, T3N_NODE_URL } from '../src/t3n-agent.js';
 
 /** Fungsi yang BOLEH di-grant ke agen — dan hanya ini (NEXT-STEPS §5). */
-export const ALLOWED_FUNCTIONS = ['portfolio', 'check'];
+export const ALLOWED_FUNCTIONS = ['portfolio', 'check', 'balances'];
 /** Fungsi yang JANGAN PERNAH di-grant (store self-only, forget berbahaya; '*' mencakup keduanya). */
 export const FORBIDDEN_FUNCTIONS = ['store', 'forget', '*'];
 /** Host egress yang dibutuhkan kontrak vault (saldo Binance + harga CMC). */
@@ -90,7 +92,7 @@ export const DEFAULT_ALLOWED_HOSTS = ['testnet.binance.vision', 'pro-api.coinmar
 /** Map yang boleh dibaca agen lewat fungsi yang di-grant (read-only). */
 export const DEFAULT_SCOPE_PATHS = ['vault', 'secrets'];
 /** Versi kontrak yang dikunci grant-nya (versi yang sudah terbukti live). */
-export const VAULT_VERSION = '0.3.0';
+export const VAULT_VERSION = '0.4.0';
 export const VAULT_TAIL = 'brankaskoin-vault';
 /** Masa berlaku grant default 90 hari (NEXT-STEPS §5: default node). */
 export const DEFAULT_EXPIRY_DAYS = 90;
@@ -344,16 +346,16 @@ async function run(args) {
     console.log('DRY-RUN — tidak ada yang diubah, tidak ada OTP yang dikirim.');
     console.log('Rencana:');
     console.log(`  1. Login email-OTP ke ${args.email} (kode 1 menit, file .otp-code).`);
-    console.log(`  2. updateMemberDelegation(fanOutGrant(...)) — read-merge-write, 2 baris:`);
+    console.log(`  2. updateMemberDelegation(fanOutGrant(...)) — read-merge-write, 3 baris:`);
     console.log(`     grantee ${agentDid} (agen BrankasKoin, org ${orgDid})`);
     console.log(`     contract z:${ownerDid.slice('did:t3n:'.length)}:${VAULT_TAIL} v${VAULT_VERSION}`);
-    console.log(`     fungsi portfolio + check — store/forget/'*' TIDAK PERNAH di-grant.`);
+    console.log(`     fungsi portfolio + check + balances — store/forget/'*' TIDAK PERNAH di-grant.`);
     console.log(`     scopes read-only: vault, secrets; hosts: ${DEFAULT_ALLOWED_HOSTS.join(', ')}`);
     console.log(`     window ${window.validFrom} → ${window.validUntil} (${window.days} hari).`);
     console.log('  3. checkDelegation() sesi owner (diagnostik — verdict non-disclosive bukan kegagalan).');
     console.log(
       agentApiKey
-        ? '  4. invoke() portfolio percobaan via apiKey agen (T3N_AGENT_API_KEY diset).'
+        ? '  4. invoke() balances percobaan via apiKey agen (T3N_AGENT_API_KEY diset).'
         : '  4. invoke-test DILEWATI — T3N_AGENT_API_KEY tidak diset (grant tetap jalan).',
     );
     console.log(`  5. Tulis ${args.outPath} (DID, fungsi, expiry, hasil check + invoke-test — TANPA apiKey).`);
@@ -444,7 +446,7 @@ async function run(args) {
     });
   }
 
-  // Verifikasi lapis 2 — invoke() portfolio lewat agen (GROUND TRUTH).
+  // Verifikasi lapis 2 — invoke() balances lewat agen (GROUND TRUTH).
   // Dilewati bila T3N_AGENT_API_KEY tidak diset; grant tetap jalan.
   let invokeTest;
   if (!agentApiKey) {
@@ -458,7 +460,7 @@ async function run(args) {
     logStep('invoke-test-skipped', { reason: invokeTest.reason });
   } else {
     try {
-      const portfolio = await invokePortfolio({
+      const balances = await invokeBalances({
         apiKey: agentApiKey,
         baseUrl: T3N_NODE_URL,
         contractId: contractName,
@@ -468,11 +470,10 @@ async function run(args) {
       invokeTest = {
         ran: true,
         ok: true,
-        totalIdr: portfolio.total_idr,
-        assetCount: Array.isArray(portfolio.assets) ? portfolio.assets.length : null,
-        totalChange24hPct: portfolio.total_change_24h_pct ?? null,
-        exchange: portfolio.exchange ?? null,
-        note: 'invoke() portfolio via agen berhasil — grant + egress jalan end-to-end.',
+        assetCount: Array.isArray(balances.assets) ? balances.assets.length : null,
+        exchange: balances.exchange ?? null,
+        keyFingerprint: balances.key_fingerprint ?? null,
+        note: 'invoke() balances via agen berhasil — grant + egress jalan end-to-end.',
       };
       logStep('invoke-test-ok', { result: invokeTest });
     } catch (err) {

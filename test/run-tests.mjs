@@ -40,6 +40,7 @@ import { connectT3n, connectT3nOtp, createFileOtpCodeReader, VAULT_TAIL, T3N_DOC
 import {
   createAgentHoldingsSource,
   invokePortfolio,
+  invokeBalances,
   invokeCheck,
   createAgentVault,
   createAgentVaultFromEnv,
@@ -514,9 +515,9 @@ test('kontrak menarget host Binance testnet, bukan produksi', async () => {
   assert.match(libRs, /\{BINANCE_API_BASE\}\/api\/v3\/account/);
   // Tidak ada URL produksi yang bisa terpanggil.
   assert.doesNotMatch(libRs, /https:\/\/api\.binance\.com\/api\/v3/);
-  // Versi JS mengikuti WASM testnet (0.3.0); 0.1.0 produksi tetap terdaftar terpisah.
+  // Versi JS mengikuti WASM testnet (0.4.0); 0.1.0 produksi tetap terdaftar terpisah.
   const { VAULT_VERSION } = await import('../src/t3n.js');
-  assert.equal(VAULT_VERSION, '0.3.0');
+  assert.equal(VAULT_VERSION, '0.4.0');
 });
 
 test('connectT3n tanpa API key melempar sebelum import SDK apa pun', async () => {
@@ -750,6 +751,16 @@ test('parseArgs org-agent-setup: default 50 kredit + nama BrankasKoin, flag terb
 // src/t3n-agent.js — stateless invoke() untuk bot
 // ---------------------------------------------------------------------------
 
+const MOCK_BALANCES = {
+  exchange: 'binance',
+  key_fingerprint: 'deadbeef00000001',
+  assets: [
+    { symbol: 'BTC', amount: 0.05 },
+    { symbol: 'ETH', amount: 1.2 },
+  ],
+  custom: { vault_op: 'balances' },
+};
+
 const MOCK_PORTFOLIO = {
   exchange: 'binance',
   key_fingerprint: 'deadbeef00000001',
@@ -787,7 +798,7 @@ test('invokePortfolio: POST /api/invoke + header X-T3N-Api-Key + pii_did data ow
   const body = JSON.parse(seen[0].opts.body);
   assert.equal(body.contract_id, `z:1e09f0a27a0f586c3b6708d433f1f8a2d1b6c063:brankaskoin-vault`);
   assert.equal(body.function_name, 'portfolio');
-  assert.equal(body.contract_version, '0.3.0');
+  assert.equal(body.contract_version, '0.4.0');
   assert.equal(body.pii_did, DEFAULT_OWNER_DID);
 });
 
@@ -816,20 +827,106 @@ test('invokePortfolio 403: pesan error tanpa apiKey di dalamnya', async () => {
   );
 });
 
+test('invokeBalances: POST /api/invoke balances + header + pii_did data owner', async () => {
+  const { fetchImpl, seen } = mockInvokeFetch({ body: MOCK_BALANCES });
+  const out = await invokeBalances({
+    apiKey: 't3n_key_test.abc',
+    contractId: contractNameFor(DEFAULT_OWNER_DID),
+    piiDid: DEFAULT_OWNER_DID,
+    fetchImpl,
+  });
+  assert.equal(out.exchange, 'binance');
+  assert.equal(out.key_fingerprint, 'deadbeef00000001');
+  assert.deepEqual(out.assets, [
+    { symbol: 'BTC', amount: 0.05 },
+    { symbol: 'ETH', amount: 1.2 },
+  ]);
+  assert.equal(out.custom.vault_op, 'balances');
+  assert.equal(out.total_idr, undefined);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].url, `${T3N_NODE_URL}/api/invoke`);
+  assert.equal(seen[0].opts.method, 'POST');
+  assert.equal(seen[0].opts.headers['X-T3N-Api-Key'], 't3n_key_test.abc');
+  const body = JSON.parse(seen[0].opts.body);
+  assert.equal(body.contract_id, `z:1e09f0a27a0f586c3b6708d433f1f8a2d1b6c063:brankaskoin-vault`);
+  assert.equal(body.function_name, 'balances');
+  assert.equal(body.contract_version, '0.4.0');
+  assert.equal(body.pii_did, DEFAULT_OWNER_DID);
+});
+
+test('invokeBalances tanpa apiKey melempar sebelum fetch; 403 tanpa apiKey di pesan', async () => {
+  let called = false;
+  const never = async () => {
+    called = true;
+    throw new Error('must not fetch');
+  };
+  await assert.rejects(
+    () => invokeBalances({ apiKey: '', piiDid: DEFAULT_OWNER_DID, contractId: 'z:x:brankaskoin-vault', fetchImpl: never }),
+    /T3N_AGENT_API_KEY/,
+  );
+  assert.equal(called, false);
+  const { fetchImpl } = mockInvokeFetch({ status: 403, body: { error: 'forbidden' } });
+  await assert.rejects(
+    () => invokeBalances({ apiKey: 't3n_key_RAHASIA.abc', piiDid: DEFAULT_OWNER_DID, contractId: 'z:x:brankaskoin-vault', fetchImpl }),
+    (err) => {
+      assert.ok(!err.message.includes('t3n_key_RAHASIA'));
+      assert.match(err.message, /403/);
+      return true;
+    },
+  );
+});
+
+test('invokeBalances: respons tanpa assets / aset tanpa amount melempar', async () => {
+  const noAssets = mockInvokeFetch({ body: { exchange: 'binance' } });
+  await assert.rejects(
+    () => invokeBalances({ apiKey: 't3n_key_test.abc', piiDid: DEFAULT_OWNER_DID, contractId: 'z:x:brankaskoin-vault', fetchImpl: noAssets.fetchImpl }),
+    /tanpa assets/,
+  );
+  const badAsset = mockInvokeFetch({ body: { assets: [{ symbol: 'BTC' }] } });
+  await assert.rejects(
+    () => invokeBalances({ apiKey: 't3n_key_test.abc', piiDid: DEFAULT_OWNER_DID, contractId: 'z:x:brankaskoin-vault', fetchImpl: badAsset.fetchImpl }),
+    /tanpa symbol\/amount/,
+  );
+});
+
 test('createAgentHoldingsSource: assets kontrak -> holdings, pii_did = data owner (bukan tg:id)', async () => {
   const { fetchImpl, seen } = mockInvokeFetch();
-  const source = createAgentHoldingsSource({ apiKey: 't3n_key_test.abc', fetchImpl });
+  const source = createAgentHoldingsSource({ apiKey: 't3n_key_test.abc', functionName: 'portfolio', fetchImpl });
   const holdings = await source('tg:123', { exchange: 'binance', keyFingerprint: 'deadbeef00000001' });
   assert.deepEqual(holdings, [
     { symbol: 'BTC', amount: 0.05 },
     { symbol: 'ETH', amount: 1.2 },
   ]);
   const body = JSON.parse(seen[0].opts.body);
+  assert.equal(body.function_name, 'portfolio');
   assert.equal(body.pii_did, DEFAULT_OWNER_DID);
 });
 
+test('createAgentHoldingsSource: default = balances (tanpa harga), isi seal dari hasil invoke', async () => {
+  const { fetchImpl, seen } = mockInvokeFetch({ body: MOCK_BALANCES });
+  const source = createAgentHoldingsSource({ apiKey: 't3n_key_test.abc', fetchImpl });
+  const seal = { userDid: 'tg:123', exchange: null, keyFingerprint: null };
+  const holdings = await source('tg:123', seal);
+  assert.deepEqual(holdings, [
+    { symbol: 'BTC', amount: 0.05 },
+    { symbol: 'ETH', amount: 1.2 },
+  ]);
+  const body = JSON.parse(seen[0].opts.body);
+  assert.equal(body.function_name, 'balances');
+  assert.equal(body.pii_did, DEFAULT_OWNER_DID);
+  assert.equal(seal.exchange, 'binance');
+  assert.equal(seal.keyFingerprint, 'deadbeef00000001');
+});
+
+test('createAgentHoldingsSource: functionName asing melempar', () => {
+  assert.throws(
+    () => createAgentHoldingsSource({ apiKey: 't3n_key_test.abc', functionName: 'store' }),
+    /'balances' atau 'portfolio'/,
+  );
+});
+
 test('createAgentHoldingsSource: exchange hasil invoke != seal melempar', async () => {
-  const { fetchImpl } = mockInvokeFetch();
+  const { fetchImpl } = mockInvokeFetch({ body: MOCK_BALANCES });
   const source = createAgentHoldingsSource({ apiKey: 't3n_key_test.abc', fetchImpl });
   await assert.rejects(() => source('tg:123', { exchange: 'indodax' }), /tidak cocok/);
 });
@@ -924,9 +1021,9 @@ test('createAgentVault: getSeal dari check, store/forget melempar jelas', async 
   assert.equal(createAgentVaultFromEnv({ T3N_AGENT_API_KEY: 't3n_key_test.abc' }).kind, 't3n-agent');
 });
 
-test('createAgentHoldingsSource: isi seal dari hasil invoke (exchange + fingerprint)', async () => {
+test('createAgentHoldingsSource: isi seal dari hasil invoke portfolio (exchange + fingerprint)', async () => {
   const { fetchImpl } = mockInvokeFetch();
-  const source = createAgentHoldingsSource({ apiKey: 't3n_key_test.abc', fetchImpl });
+  const source = createAgentHoldingsSource({ apiKey: 't3n_key_test.abc', functionName: 'portfolio', fetchImpl });
   const seal = { userDid: 'tg:123', exchange: null, keyFingerprint: null };
   const holdings = await source('tg:123', seal);
   assert.deepEqual(holdings, [
@@ -938,13 +1035,19 @@ test('createAgentHoldingsSource: isi seal dari hasil invoke (exchange + fingerpr
 });
 
 // Mock fetch yang merutekan berdasarkan function_name: check -> answers,
-// portfolio -> MOCK_PORTFOLIO. Dipakai tes integrasi vault agen + holdings.
+// balances -> MOCK_BALANCES, portfolio -> MOCK_PORTFOLIO. Dipakai tes
+// integrasi vault agen + holdings.
 function mockAgentInvokeFetch({ hasKey = true } = {}) {
   const seen = [];
   const fetchImpl = async (url, opts) => {
     seen.push({ url, opts });
     const body = JSON.parse(opts.body);
-    const payload = body.function_name === 'check' ? { answers: { has_key: hasKey } } : MOCK_PORTFOLIO;
+    const payload =
+      body.function_name === 'check'
+        ? { answers: { has_key: hasKey } }
+        : body.function_name === 'balances'
+          ? MOCK_BALANCES
+          : MOCK_PORTFOLIO;
     return { ok: true, status: 200, json: async () => payload };
   };
   return { fetchImpl, seen };
@@ -1043,7 +1146,7 @@ test('grantWindow: 90 hari default, from/until konsisten (detik + ISO)', () => {
   assert.throws(() => grantWindow('90'), /1–90/);
 });
 
-test('buildAgentGrantRows: dua baris portfolio+check, read-only, host + window benar', () => {
+test('buildAgentGrantRows: tiga baris portfolio+check+balances, read-only, host + window benar', () => {
   const w = grantWindow(90, Date.parse('2026-12-01T10:00:00.000Z'));
   const rows = buildAgentGrantRows({
     grantee: TEST_AGENT_DID,
@@ -1051,13 +1154,13 @@ test('buildAgentGrantRows: dua baris portfolio+check, read-only, host + window b
     validFromSecs: w.validFromSecs,
     validUntilSecs: w.validUntilSecs,
   });
-  assert.equal(rows.length, 2);
-  assert.deepEqual(rows.map((r) => r.function), ['portfolio', 'check']);
-  assert.deepEqual(ALLOWED_FUNCTIONS, ['portfolio', 'check']);
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows.map((r) => r.function), ['portfolio', 'check', 'balances']);
+  assert.deepEqual(ALLOWED_FUNCTIONS, ['portfolio', 'check', 'balances']);
   for (const row of rows) {
     assert.equal(row.grantee, TEST_AGENT_DID);
     assert.equal(row.contract_id, TEST_CONTRACT);
-    assert.equal(row.version_req, '0.3.0');
+    assert.equal(row.version_req, '0.4.0');
     assert.deepEqual(row.allowed_hosts, ['testnet.binance.vision', 'pro-api.coinmarketcap.com']);
     assert.deepEqual(row.scopes, [
       { path: 'vault', access: ['read'] },
@@ -1067,6 +1170,7 @@ test('buildAgentGrantRows: dua baris portfolio+check, read-only, host + window b
   }
   // Baris identik kecuali function (semantik fanOutGrant SDK).
   assert.deepEqual({ ...rows[0], function: 'x' }, { ...rows[1], function: 'x' });
+  assert.deepEqual({ ...rows[1], function: 'x' }, { ...rows[2], function: 'x' });
 });
 
 test('buildAgentGrantRows: tolak store/forget/*/fungsi asing/duplikat/input buruk', () => {

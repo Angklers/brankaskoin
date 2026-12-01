@@ -39,7 +39,7 @@ export const T3N_NODE_URL = 'https://cn-api.sg.testnet.t3n.terminal3.io';
 /** DID tenant Angga — data owner untuk demo v1 (bukan rahasia; sudah di README + out/live-run.json). */
 export const DEFAULT_OWNER_DID = 'did:t3n:1e09f0a27a0f586c3b6708d433f1f8a2d1b6c063';
 export const VAULT_TAIL = 'brankaskoin-vault';
-export const VAULT_VERSION = '0.3.0';
+export const VAULT_VERSION = '0.4.0';
 
 /** Nama kontrak kanonis z:<tid>:brankaskoin-vault dari DID tenant. */
 export function contractNameFor(tenantDid) {
@@ -111,6 +111,78 @@ export async function invokePortfolio({
   }
   if (!body || typeof body !== 'object' || !Array.isArray(body.assets)) {
     throw new Error('invoke() portfolio: respons bukan objek portfolio (tanpa assets).');
+  }
+  return body;
+}
+
+/**
+ * Panggil fungsi `balances` kontrak vault lewat agen (stateless invoke).
+ * Mengembalikan holdings mentah kontrak apa adanya:
+ * { exchange, key_fingerprint, assets: [{symbol, amount}] }.
+ * TANPA harga dan TANPA panggilan CMC — inilah jalur yang dipakai bot
+ * /portofolio, jadi ia jalan walau sumber harga keyless dibatasi.
+ * Melempar bila HTTP bukan 2xx (tanpa menyertakan body — mengikuti
+ * InvokeError SDK yang menyembunyikan body) atau bila responsnya bukan
+ * objek balances yang valid. apiKey tidak pernah muncul di error.
+ */
+export async function invokeBalances({
+  apiKey,
+  baseUrl = T3N_NODE_URL,
+  contractId,
+  contractVersion = VAULT_VERSION,
+  piiDid,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 30000,
+} = {}) {
+  if (!apiKey) {
+    throw new T3nNotConfigured(
+      'invokeBalances butuh apiKey agen (T3N_AGENT_API_KEY). ' +
+        'Jalankan scripts/org-agent-setup.mjs dulu, lalu simpan apiKey ke Secure Vault.',
+    );
+  }
+  if (!contractId) throw new Error('invokeBalances butuh contractId (z:<tid>:brankaskoin-vault).');
+  if (!piiDid) throw new Error('invokeBalances butuh piiDid (DID data owner).');
+  const url = `${String(baseUrl).replace(/\/$/, '')}/api/invoke`;
+  let res;
+  try {
+    res = await fetchImpl(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-T3N-Api-Key': apiKey },
+      body: JSON.stringify({
+        contract_id: contractId,
+        contract_version: contractVersion,
+        function_name: 'balances',
+        pii_did: piiDid,
+        input: {},
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    throw new Error(`invoke() balances gagal di transport: ${err?.message ?? err} (apiKey tidak disertakan)`);
+  }
+  if (!res.ok) {
+    // 403 di sini ambigu: "tidak didelegasi" dan "kredit agen habis" terlihat
+    // sama — diagnosis dengan checkDelegation() + cek dana agen (NEXT-STEPS §5).
+    throw new Error(
+      `invoke() balances ditolak: HTTP ${res.status} (apiKey tidak disertakan; ` +
+        'bila 403, bedakan tidak-didelegasi vs kredit-habis via checkDelegation)',
+    );
+  }
+  let body = await res.json().catch(() => null);
+  if (typeof body === 'string') {
+    try {
+      body = JSON.parse(body);
+    } catch {
+      throw new Error('invoke() balances: respons bukan JSON yang valid.');
+    }
+  }
+  if (!body || typeof body !== 'object' || !Array.isArray(body.assets)) {
+    throw new Error('invoke() balances: respons bukan objek balances (tanpa assets).');
+  }
+  for (const a of body.assets) {
+    if (!a || typeof a.symbol !== 'string' || typeof a.amount !== 'number') {
+      throw new Error('invoke() balances: aset tanpa symbol/amount.');
+    }
   }
   return body;
 }
@@ -188,7 +260,8 @@ export async function invokeCheck({
  * (stateless invoke) dan mengembalikan seal penanda bila kunci pemilik sudah
  * tersegel di TEE. `exchange` + `keyFingerprint` sengaja null di sini —
  * `check` tidak mengembalikannya — dan diisi holdingsSource dari hasil
- * invoke `portfolio` sebelum agent membacanya (lihat createAgentHoldingsSource).
+ * invoke (`balances`/`portfolio`) sebelum agent membacanya (lihat
+ * createAgentHoldingsSource).
  * `storeSeal` / `forgetSeal` melempar: agen hanya didelegasi `portfolio` +
  * `check`; menyegel/menghapus kunci hanya bisa lewat sesi pemilik.
  */
@@ -252,11 +325,14 @@ export function createAgentVaultFromEnv(env = process.env, deps = {}) {
  * holdingsSource untuk BrankasKoinAgent yang memanggil kontrak LEWAT agen:
  * `async (userDid, seal) => [{ symbol, amount }]`.
  *
- * Alurnya: invoke portfolio (agregat dari enclave) -> ambil `assets` sebagai
- * holdings -> agent menghitung ulang harga IDR lewat CMC (perilaku bot yang
- * sudah ada tidak berubah: /portofolio tetap dirender dari computePortfolio
- * lokal). `seal.exchange` dicocokkan dengan `exchange` hasil invoke —
- * bila beda, ada yang salah dengan seal/kunci, jadi gagal saja.
+ * `functionName` (default `'balances'`, v0.4.0+): jalur bot — holdings
+ * mentah tanpa harga, tanpa panggilan CMC, jadi /portofolio jalan walau
+ * sumber harga keyless dibatasi. `'portfolio'` tetap tersedia (agregat
+ * dari enclave, butuh sumber harga hidup); agent tetap menghitung ulang
+ * harga IDR lewat CMC di kedua jalur (perilaku bot tidak berubah:
+ * /portofolio tetap dirender dari computePortfolio lokal).
+ * `seal.exchange` dicocokkan dengan `exchange` hasil invoke — bila beda,
+ * ada yang salah dengan seal/kunci, jadi gagal saja.
  *
  * `userDid` (id Telegram `tg:<id>`) TIDAK dipakai sebagai pii_did — lihat
  * catatan di atas: pii_did selalu `ownerDid` (data owner yang memberi grant).
@@ -266,6 +342,7 @@ export function createAgentHoldingsSource({
   ownerDid = DEFAULT_OWNER_DID,
   baseUrl = T3N_NODE_URL,
   contractVersion = VAULT_VERSION,
+  functionName = 'balances',
   fetchImpl = globalThis.fetch,
 } = {}) {
   if (!apiKey) {
@@ -273,9 +350,13 @@ export function createAgentHoldingsSource({
       'Jalur agen T3N butuh T3N_AGENT_API_KEY. Tanpa ini, server memakai holdings mock seperti dulu.',
     );
   }
+  if (functionName !== 'balances' && functionName !== 'portfolio') {
+    throw new Error(`createAgentHoldingsSource: functionName harus 'balances' atau 'portfolio', bukan '${functionName}'.`);
+  }
   const contractId = contractNameFor(ownerDid);
+  const invoke = functionName === 'balances' ? invokeBalances : invokePortfolio;
   return async (userDid, seal) => {
-    const portfolio = await invokePortfolio({
+    const result = await invoke({
       apiKey,
       baseUrl,
       contractId,
@@ -283,9 +364,9 @@ export function createAgentHoldingsSource({
       piiDid: ownerDid,
       fetchImpl,
     });
-    if (seal?.exchange && portfolio.exchange && seal.exchange !== portfolio.exchange) {
+    if (seal?.exchange && result.exchange && seal.exchange !== result.exchange) {
       throw new Error(
-        `Hasil invoke exchange-nya ${portfolio.exchange}, seal-nya ${seal.exchange} — tidak cocok, batal.`,
+        `Hasil invoke exchange-nya ${result.exchange}, seal-nya ${seal.exchange} — tidak cocok, batal.`,
       );
     }
     // Isi seal dari hasil invoke: `check` hanya mengembalikan has_key, jadi
@@ -293,10 +374,10 @@ export function createAgentHoldingsSource({
     // holdingsSource dipanggil). Seal diteruskan by-reference, jadi mutasi
     // ini terlihat oleh agent.getPortfolio.
     if (seal && typeof seal === 'object') {
-      if (!seal.exchange) seal.exchange = portfolio.exchange ?? null;
-      if (!seal.keyFingerprint) seal.keyFingerprint = portfolio.key_fingerprint ?? null;
+      if (!seal.exchange) seal.exchange = result.exchange ?? null;
+      if (!seal.keyFingerprint) seal.keyFingerprint = result.key_fingerprint ?? null;
     }
-    return portfolio.assets.map((a) => ({ symbol: String(a.symbol).toUpperCase(), amount: Number(a.amount) }));
+    return result.assets.map((a) => ({ symbol: String(a.symbol).toUpperCase(), amount: Number(a.amount) }));
   };
 }
 

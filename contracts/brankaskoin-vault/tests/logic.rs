@@ -140,6 +140,30 @@ fn secret_entry_names_derive_from_seal_fields() {
 }
 
 #[test]
+fn balances_reply_shape_has_no_prices() {
+    let balances = vec![
+        Balance { symbol: "BTC".to_string(), amount: 0.05 },
+        Balance { symbol: "ETH".to_string(), amount: 1.2 },
+    ];
+    let reply = balances_reply(&seal(), &balances);
+    assert_eq!(reply["exchange"], "binance");
+    assert_eq!(reply["key_fingerprint"], "0123456789abcdef");
+    assert_eq!(reply["custom"]["vault_op"], "balances");
+    // No price or aggregate fields of any kind on this path.
+    assert!(reply.get("total_idr").is_none());
+    assert!(reply.get("total_change_24h_pct").is_none());
+    assert!(reply.get("unpriced").is_none());
+    let assets = reply["assets"].as_array().unwrap();
+    assert_eq!(assets.len(), 2);
+    assert_eq!(assets[0]["symbol"], "BTC");
+    assert_eq!(assets[0]["amount"], 0.05);
+    assert!(assets[0].get("price_idr").is_none());
+    assert!(assets[0].get("value_idr").is_none());
+    assert_eq!(assets[1]["symbol"], "ETH");
+    assert_eq!(assets[1]["amount"], 1.2);
+}
+
+#[test]
 fn check_rules_answer_booleans_only() {
     let totals = PortfolioAggregates {
         assets: vec![],

@@ -11,13 +11,15 @@
  * `allowed_hosts` come from a self-grant (grantee = the member's own DID).
  * No self-grant existed, so the contract ran but could not dial out.
  *
- * v0.3.0 (this run): the price source moved from CMC `quotes/latest`
- * (dead keyless since ~Dec 2026 — error_code 1005, API key required) to
- * keyless `listings/latest` with retries (see `fetch_prices` in
- * contracts/brankaskoin-vault/src/lib.rs). This script registers the
- * rebuilt v0.3.0 WASM first; the seal + seeded testnet key live in the
- * per-tenant vault/secrets maps, so they still apply to the new version.
- * If the portfolio call answers NoRecord anyway, the script re-seeds from
+ * v0.4.0 (this run): kontrak menambah fungsi `balances` — holdings
+ * mentah (symbol + amount), tanpa harga dan tanpa panggilan CMC, supaya
+ * /portofolio bot jalan walau sumber harga keyless dibatasi (HTTP 429 ->
+ * retry -> fuel_exhausted pada `portfolio`). Skrip ini mendaftarkan
+ * v0.4.0, memberi self-grant untuk portfolio + check + balances, lalu
+ * memverifikasi `balances` (wajib) dan `portfolio` (best-effort — boleh
+ * gagal bila CMC masih dibatasi; bukan gate). Seal + kunci testnet yang
+ * sudah tersegel ada di map per-tenant dan terbawa ke versi baru.
+ * If the balances call answers NoRecord anyway, the script re-seeds from
  * BINANCE_TEST_API_KEY / BINANCE_TEST_API_SECRET (env only, never logged)
  * and retries once.
  *
@@ -27,10 +29,10 @@
  * ~/workspace/terminal-3/.otp-code) until the user writes the code there.
  * The file is DELETED the moment the code is read.
  *
- * Steps: connectT3nOtp -> register v0.3.0 WASM -> set self-grant
- * (portfolio + check; testnet.binance.vision + pro-api.coinmarketcap.com)
- * -> checkDelegation -> call `portfolio` (aggregates only) -> write
- * out/live-portfolio.json and update out/live-run.json.
+ * Steps: connectT3nOtp -> register v0.4.0 WASM -> set self-grant
+ * (portfolio + check + balances; testnet.binance.vision + pro-api.coinmarketcap.com)
+ * -> checkDelegation -> call `balances` (holdings only) -> call `portfolio`
+ * (best-effort) -> write out/live-balances.json and update out/live-run.json.
  *
  * The OTP code is NEVER printed or logged. The Binance key/secret are NOT
  * needed here (already seeded in part 2) unless the NoRecord contingency
@@ -45,6 +47,7 @@ import {
   seedExchangeKey,
   storeSeal,
   callPortfolio,
+  callBalances,
   VAULT_TAIL,
   VAULT_VERSION,
 } from '../src/t3n.js';
@@ -116,7 +119,7 @@ try {
   grant = await grantSelfEgress(t3n, {
     tenantDid,
     contractName,
-    functions: ['portfolio', 'check'],
+    functions: ['portfolio', 'check', 'balances'],
     hosts: ['testnet.binance.vision', 'pro-api.coinmarketcap.com'],
     scopePaths: ['vault', 'secrets'],
   });
@@ -137,7 +140,7 @@ try {
   check = await t3n.checkDelegation({
     contract: contractName,
     pii_did: tenantDid,
-    functions: ['portfolio', 'check'],
+    functions: ['portfolio', 'check', 'balances'],
     scopes: ['vault', 'secrets'],
   });
   console.log(JSON.stringify({ step: 'delegation-check', result: JSON.parse(redact(check)) }));
@@ -145,22 +148,27 @@ try {
   console.log(JSON.stringify({ step: 'delegation-check-failed', error: String(err && err.message ? err.message : err).slice(0, 500) }));
 }
 
-async function runPortfolio() {
-  const portfolioRaw = await callPortfolio(tenant, { version: VAULT_VERSION, userDid: tenantDid });
-  let portfolio = portfolioRaw;
-  if (typeof portfolioRaw === 'string') {
-    try {
-      portfolio = JSON.parse(portfolioRaw);
-    } catch {
-      portfolio = portfolioRaw;
-    }
+async function parseCall(raw) {
+  if (typeof raw !== 'string') return raw;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return raw;
   }
-  return portfolio;
 }
 
-let portfolio;
+async function runBalances() {
+  return parseCall(await callBalances(tenant, { version: VAULT_VERSION, userDid: tenantDid }));
+}
+
+async function runPortfolio() {
+  return parseCall(await callPortfolio(tenant, { version: VAULT_VERSION, userDid: tenantDid }));
+}
+
+// `balances` adalah verifikasi WAJIB v0.4.0 (jalur bot — tanpa harga).
+let balances;
 try {
-  portfolio = await runPortfolio();
+  balances = await runBalances();
 } catch (err) {
   const msg = String(err && err.message ? err.message : err);
   // NoRecord = the vault map has no seal for this customer. The seal +
@@ -172,20 +180,37 @@ try {
     const apiSecret = process.env.BINANCE_TEST_API_SECRET || '';
     if (!apiKey || !apiSecret) {
       console.log(
-        JSON.stringify({ step: 'portfolio-norecord', error: msg.slice(0, 500), note: 'BINANCE_TEST_API_KEY/SECRET tidak diset — tidak bisa re-seed' }),
+        JSON.stringify({ step: 'balances-norecord', error: msg.slice(0, 500), note: 'BINANCE_TEST_API_KEY/SECRET tidak diset — tidak bisa re-seed' }),
       );
       throw err;
     }
-    console.log(JSON.stringify({ step: 'reseed', note: 'portfolio NoRecord — seed ulang kunci testnet dari env, lalu coba sekali lagi' }));
+    console.log(JSON.stringify({ step: 'reseed', note: 'balances NoRecord — seed ulang kunci testnet dari env, lalu coba sekali lagi' }));
     await seedExchangeKey(tenant, { exchange: 'binance', apiKey, apiSecret });
     await storeSeal(tenant, { version: VAULT_VERSION, exchange: 'binance', apiKey });
     console.log(JSON.stringify({ step: 'reseeded' }));
-    portfolio = await runPortfolio();
+    balances = await runBalances();
   } else {
     throw err;
   }
 }
-console.log(JSON.stringify({ step: 'portfolio', result: JSON.parse(redact(portfolio)) }));
+console.log(JSON.stringify({ step: 'balances', result: JSON.parse(redact(balances)) }));
+
+// `portfolio` best-effort saja: ia butuh sumber harga keyless, dan bila
+// CMC masih dibatasi (HTTP 429 -> fuel_exhausted) itu BUKAN kegagalan run
+// ini — jalur bot memakai `balances`. Catat hasilnya, jangan gagal.
+let portfolio = null;
+try {
+  portfolio = await runPortfolio();
+  console.log(JSON.stringify({ step: 'portfolio', result: JSON.parse(redact(portfolio)) }));
+} catch (err) {
+  console.log(
+    JSON.stringify({
+      step: 'portfolio-best-effort-failed',
+      error: String(err && err.message ? err.message : err).slice(0, 500),
+      note: 'portfolio gagal (kemungkinan CMC keyless dibatasi) — balances sudah terbukti, run tetap lanjut',
+    }),
+  );
+}
 
 // Merge into out/live-run.json (written by part 2's seed run; keep its fields).
 let liveRun = {};
@@ -197,14 +222,18 @@ try {
 liveRun.selfGrant = {
   grantee: tenantDid,
   contract: contractName,
-  functions: ['portfolio', 'check'],
+  functions: ['portfolio', 'check', 'balances'],
   allowedHosts: ['testnet.binance.vision', 'pro-api.coinmarketcap.com'],
   scopes: ['vault', 'secrets'],
 };
 liveRun.contractId = contractId;
 liveRun.version = VAULT_VERSION;
-liveRun.previousVersion = { contractId: 1225, version: '0.2.0', note: 'quotes/latest price source, superseded by 0.3.0 listings fix' };
+liveRun.previousVersion = { contractId: 1226, version: '0.3.0', note: 'portfolio-only price source (listings keyless), superseded by 0.4.0 balances' };
+liveRun.balances = balances;
 liveRun.portfolio = portfolio;
 writeFileSync(new URL('../out/live-run.json', import.meta.url), JSON.stringify(liveRun, null, 2));
-writeFileSync(new URL('../out/live-portfolio.json', import.meta.url), JSON.stringify(portfolio, null, 2));
-console.log(JSON.stringify({ step: 'done', out: ['out/live-run.json', 'out/live-portfolio.json'] }));
+writeFileSync(new URL('../out/live-balances.json', import.meta.url), JSON.stringify(balances, null, 2));
+if (portfolio) {
+  writeFileSync(new URL('../out/live-portfolio.json', import.meta.url), JSON.stringify(portfolio, null, 2));
+}
+console.log(JSON.stringify({ step: 'done', out: ['out/live-run.json', 'out/live-balances.json'] }));

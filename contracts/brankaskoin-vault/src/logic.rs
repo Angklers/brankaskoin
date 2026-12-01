@@ -90,6 +90,19 @@ pub struct Price {
     pub change_24h: Option<f64>,
 }
 
+/// Reply shape for the `balances` function: raw holdings only (symbol +
+/// amount), no prices. The caller (bot) prices these itself via CMC Pro.
+/// Pure function — the guest `balances` in lib.rs just serialises this.
+/// No `total_idr`, no `unpriced`, no price fields of any kind.
+pub fn balances_reply(seal: &KeySeal, balances: &[Balance]) -> serde_json::Value {
+    serde_json::json!({
+        "exchange": seal.exchange,
+        "key_fingerprint": seal.key_fingerprint,
+        "assets": balances,
+        "custom": { "vault_op": "balances" },
+    })
+}
+
 /// Aggregates only. This is the entire `portfolio` return value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PortfolioAggregates {

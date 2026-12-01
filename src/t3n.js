@@ -81,10 +81,13 @@ export const VAULT_TAIL = 'brankaskoin-vault';
 export const VAULT_MAP_TAIL = 'vault';
 export const SECRETS_MAP_TAIL = 'secrets';
 /** Contract version is a semver STRING (ContractPublishInput.version).
- * 0.3.0 = price source fix (listings/latest keyless, quotes/latest is dead
- * keyless); 0.2.0 = testnet retarget (balance host testnet.binance.vision);
- * 0.1.0 (production api.binance.com host) stays registered as id 1224. */
-export const VAULT_VERSION = '0.3.0';
+ * 0.4.0 = `balances` added (raw holdings only, no prices, no CMC call —
+ * the bot prices holdings itself via CMC Pro, so /portofolio works when
+ * the keyless price source is rate-limited); 0.3.0 = price source fix
+ * (listings/latest keyless, quotes/latest is dead keyless); 0.2.0 =
+ * testnet retarget (balance host testnet.binance.vision); 0.1.0
+ * (production api.binance.com host) stays registered as id 1224. */
+export const VAULT_VERSION = '0.4.0';
 
 /**
  * Connect to T3N testnet. Throws T3nNotConfigured when T3N_API_KEY is absent
@@ -348,6 +351,22 @@ export async function callPortfolio(tenant, { version = VAULT_VERSION, userDid }
   const out = await tenant.contracts.execute(VAULT_TAIL, {
     version,
     functionName: 'portfolio',
+    input: { pii_did: userDid },
+  });
+  return out;
+}
+
+/**
+ * Panggil fungsi `balances` kontrak vault lewat sesi tenant (v0.4.0+).
+ * Mengembalikan holdings mentah { exchange, key_fingerprint, assets:
+ * [{ symbol, amount }] } — tanpa harga, tanpa panggilan CMC. Dipakai
+ * scripts/live-run-grant.mjs untuk memverifikasi jalur bot.
+ */
+export async function callBalances(tenant, { version = VAULT_VERSION, userDid } = {}) {
+  if (!tenant) throw new T3nNotConfigured('callBalances butuh tenant yang sudah terautentikasi.');
+  const out = await tenant.contracts.execute(VAULT_TAIL, {
+    version,
+    functionName: 'balances',
     input: { pii_did: userDid },
   });
   return out;
