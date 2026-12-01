@@ -107,26 +107,28 @@ export function evaluateAlert(portfolio, alert) {
 }
 
 /** Render a portfolio as the Indonesian Telegram message the user sees. */
-export function renderPortfolio(portfolio, { title = 'Portofolio kamu (privat)' } = {}) {
+export function renderPortfolio(portfolio, { title = 'Portofolio kamu (privat)', topN = 10 } = {}) {
   const lines = [`🔒 ${title}`, ''];
-  for (const a of portfolio.assets) {
-    if (!a.priced) {
-      lines.push(`• ${a.symbol}: ${a.amount} — harga tidak ditemukan`);
-      continue;
-    }
+  // Telegram menolak pesan >4096 karakter — tampilkan hanya top-N aset
+  // terbesar (assets sudah diurutkan dari yang terbesar), sisanya diringkas.
+  const priced = portfolio.assets.filter((a) => a.priced);
+  const shown = priced.slice(0, topN);
+  for (const a of shown) {
     const arrow = (a.change24h ?? 0) >= 0 ? '▲' : '▼';
     lines.push(
       `• ${a.symbol}: ${a.amount} × ${formatIdr(a.priceIdr)} = ${formatIdr(a.valueIdr)} (${arrow} ${formatPct(a.change24h)})`,
     );
+  }
+  const rest = priced.length - shown.length;
+  if (rest > 0) lines.push(`… dan ${rest} aset lain (lihat total di bawah).`);
+  if (portfolio.unpriced.length > 0) {
+    lines.push(`• ${portfolio.unpriced.length} aset tanpa harga — tidak masuk total.`);
   }
   lines.push('');
   lines.push(`Total: ${formatIdr(portfolio.totalIdr)}`);
   if (portfolio.totalChange24hPct !== null) {
     const arrow = portfolio.totalChange24hPct >= 0 ? '▲' : '▼';
     lines.push(`Perubahan 24 jam: ${arrow} ${formatPct(portfolio.totalChange24hPct)}`);
-  }
-  if (portfolio.unpriced.length > 0) {
-    lines.push(`Catatan: ${portfolio.unpriced.join(', ')} tidak punya harga, tidak masuk total.`);
   }
   lines.push('Kunci API kamu tersegel di TEE — tidak pernah keluar dari enclave.');
   return lines.join('\n');

@@ -200,6 +200,26 @@ test('renderPortfolio memuat total + peringatan kunci tersegel', () => {
   assert.match(text, /tersegel di TEE/);
 });
 
+test('renderPortfolio: 517 aset tetap di bawah batas 4096 karakter Telegram', () => {
+  // Regresi: akun demo Binance punya 517 aset; render lama menulis semua
+  // aset (36 ribu karakter) sehingga Telegram menolak kirim dan bot diam.
+  const holdings = [];
+  const prices = new Map();
+  for (let i = 0; i < 244; i += 1) {
+    const sym = `C${i}`;
+    holdings.push({ symbol: sym, amount: 1 + i });
+    prices.set(sym, { priceIdr: 1000 + i, change24h: 1 });
+  }
+  for (let i = 0; i < 273; i += 1) holdings.push({ symbol: `U${i}`, amount: 5 });
+  const p = computePortfolio(holdings, prices);
+  assert.equal(p.assets.length, 517);
+  const text = renderPortfolio(p);
+  assert.ok(text.length < 4096, `pesan ${text.length} karakter, melebihi 4096`);
+  assert.match(text, /Total: Rp/);
+  assert.match(text, /dan 234 aset lain/);
+  assert.match(text, /273 aset tanpa harga/);
+});
+
 // ---------------------------------------------------------------------------
 // prices.js (mocked fetch)
 // ---------------------------------------------------------------------------
