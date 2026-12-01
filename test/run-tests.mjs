@@ -35,11 +35,14 @@ import {
 } from '../src/sealed.js';
 import { BrankasKoinAgent } from '../src/agent.js';
 import { createBot } from '../src/bot.js';
-import { createServer, createRequestHandler, buildAgent } from '../src/server.js';
+import { createServer, createRequestHandler, buildAgent, buildBotFromEnv } from '../src/server.js';
 import { connectT3n, connectT3nOtp, createFileOtpCodeReader, VAULT_TAIL, T3N_DOCS } from '../src/t3n.js';
 import {
   createAgentHoldingsSource,
   invokePortfolio,
+  invokeCheck,
+  createAgentVault,
+  createAgentVaultFromEnv,
   contractNameFor,
   createHoldingsSourceFromEnv,
   DEFAULT_OWNER_DID,
@@ -835,6 +838,159 @@ test('createHoldingsSourceFromEnv: tanpa T3N_AGENT_API_KEY -> null (perilaku lam
   assert.equal(createHoldingsSourceFromEnv({}), null);
   const src = createHoldingsSourceFromEnv({ T3N_AGENT_API_KEY: 't3n_key_test.abc' });
   assert.equal(typeof src, 'function');
+});
+
+test('invokeCheck: POST check + rules has_key, jawaban true/false', async () => {
+  const { fetchImpl, seen } = mockInvokeFetch({ body: { answers: { has_key: true }, custom: { vault_op: 'check' } } });
+  const out = await invokeCheck({
+    apiKey: 't3n_key_test.abc',
+    contractId: contractNameFor(DEFAULT_OWNER_DID),
+    piiDid: DEFAULT_OWNER_DID,
+    fetchImpl,
+  });
+  assert.equal(out, true);
+  const body = JSON.parse(seen[0].opts.body);
+  assert.equal(body.function_name, 'check');
+  assert.deepEqual(body.input, { rules: { has_key: true } });
+  assert.equal(body.pii_did, DEFAULT_OWNER_DID);
+
+  const noKey = mockInvokeFetch({ body: { answers: { has_key: false } } });
+  assert.equal(
+    await invokeCheck({
+      apiKey: 't3n_key_test.abc',
+      contractId: contractNameFor(DEFAULT_OWNER_DID),
+      piiDid: DEFAULT_OWNER_DID,
+      fetchImpl: noKey.fetchImpl,
+    }),
+    false,
+  );
+});
+
+test('invokeCheck: terima bungkus result (envelope) dan flat', async () => {
+  for (const body of [
+    { result: { answers: { has_key: true } } },
+    { result: { has_key: true } },
+    { has_key: true },
+  ]) {
+    const { fetchImpl } = mockInvokeFetch({ body });
+    assert.equal(
+      await invokeCheck({
+        apiKey: 't3n_key_test.abc',
+        contractId: 'z:x:brankaskoin-vault',
+        piiDid: DEFAULT_OWNER_DID,
+        fetchImpl,
+      }),
+      true,
+    );
+  }
+});
+
+test('invokeCheck tanpa apiKey melempar sebelum fetch; 403 tanpa apiKey di pesan', async () => {
+  let called = false;
+  const never = async () => {
+    called = true;
+    throw new Error('must not fetch');
+  };
+  await assert.rejects(
+    () => invokeCheck({ apiKey: '', contractId: 'z:x:brankaskoin-vault', piiDid: DEFAULT_OWNER_DID, fetchImpl: never }),
+    /T3N_AGENT_API_KEY/,
+  );
+  assert.equal(called, false);
+  const { fetchImpl } = mockInvokeFetch({ status: 403, body: { error: 'forbidden' } });
+  await assert.rejects(
+    () => invokeCheck({ apiKey: 't3n_key_RAHASIA.abc', contractId: 'z:x:brankaskoin-vault', piiDid: DEFAULT_OWNER_DID, fetchImpl }),
+    (err) => {
+      assert.ok(!err.message.includes('t3n_key_RAHASIA'));
+      assert.match(err.message, /403/);
+      return true;
+    },
+  );
+});
+
+test('createAgentVault: getSeal dari check, store/forget melempar jelas', async () => {
+  const yes = mockInvokeFetch({ body: { answers: { has_key: true } } });
+  const vault = createAgentVault({ apiKey: 't3n_key_test.abc', fetchImpl: yes.fetchImpl });
+  assert.equal(vault.kind, 't3n-agent');
+  const seal = await vault.getSeal('tg:123');
+  assert.equal(seal.userDid, 'tg:123');
+  assert.equal(seal.exchange, null);
+  assert.equal(seal.keyFingerprint, null);
+  const no = mockInvokeFetch({ body: { answers: { has_key: false } } });
+  const vaultNo = createAgentVault({ apiKey: 't3n_key_test.abc', fetchImpl: no.fetchImpl });
+  assert.equal(await vaultNo.getSeal('tg:123'), null);
+  await assert.rejects(() => vault.storeSeal({}), /demo lokal/);
+  await assert.rejects(() => vault.forgetSeal('tg:123'), /hanya didelegasi/);
+  assert.equal(createAgentVaultFromEnv({}), null);
+  assert.equal(createAgentVaultFromEnv({ T3N_AGENT_API_KEY: 't3n_key_test.abc' }).kind, 't3n-agent');
+});
+
+test('createAgentHoldingsSource: isi seal dari hasil invoke (exchange + fingerprint)', async () => {
+  const { fetchImpl } = mockInvokeFetch();
+  const source = createAgentHoldingsSource({ apiKey: 't3n_key_test.abc', fetchImpl });
+  const seal = { userDid: 'tg:123', exchange: null, keyFingerprint: null };
+  const holdings = await source('tg:123', seal);
+  assert.deepEqual(holdings, [
+    { symbol: 'BTC', amount: 0.05 },
+    { symbol: 'ETH', amount: 1.2 },
+  ]);
+  assert.equal(seal.exchange, 'binance');
+  assert.equal(seal.keyFingerprint, 'deadbeef00000001');
+});
+
+// Mock fetch yang merutekan berdasarkan function_name: check -> answers,
+// portfolio -> MOCK_PORTFOLIO. Dipakai tes integrasi vault agen + holdings.
+function mockAgentInvokeFetch({ hasKey = true } = {}) {
+  const seen = [];
+  const fetchImpl = async (url, opts) => {
+    seen.push({ url, opts });
+    const body = JSON.parse(opts.body);
+    const payload = body.function_name === 'check' ? { answers: { has_key: hasKey } } : MOCK_PORTFOLIO;
+    return { ok: true, status: 200, json: async () => payload };
+  };
+  return { fetchImpl, seen };
+}
+
+test('bot /portofolio lewat vault agen TANPA seal mock (regresi: kunci di TEE, bukan vault lokal)', async () => {
+  const { fetchImpl } = mockAgentInvokeFetch({ hasKey: true });
+  const vault = createAgentVault({ apiKey: 't3n_key_test.abc', fetchImpl });
+  const source = createAgentHoldingsSource({ apiKey: 't3n_key_test.abc', fetchImpl });
+  const agent = buildAgent({ prices: mockPrices, holdingsSource: source, vault });
+  // Seal diisi dari hasil invoke (bukan mock lokal): exchange + fingerprint benar.
+  const portfolio = await agent.getPortfolio('tg:123');
+  assert.equal(portfolio.exchange, 'binance');
+  assert.equal(portfolio.keyFingerprint, 'deadbeef00000001');
+  const bot = createBot({ agent, prices: mockPrices, sendMessage: async () => {} });
+  const reply = await bot.handleUpdate(fakeUpdate('/portofolio', 123));
+  // 0.05 BTC x Rp1.095.072.561 + 1.2 ETH x Rp36.500.000 = Rp98.553.628
+  assert.match(reply, /Rp98\.553\.628/);
+});
+
+test('bot /portofolio: check has_key false -> "Belum ada kunci tersegel"', async () => {
+  const { fetchImpl } = mockAgentInvokeFetch({ hasKey: false });
+  const vault = createAgentVault({ apiKey: 't3n_key_test.abc', fetchImpl });
+  const source = createAgentHoldingsSource({ apiKey: 't3n_key_test.abc', fetchImpl });
+  const agent = buildAgent({ prices: mockPrices, holdingsSource: source, vault });
+  const bot = createBot({ agent, prices: mockPrices, sendMessage: async () => {} });
+  const reply = await bot.handleUpdate(fakeUpdate('/portofolio', 123));
+  assert.match(reply, /Belum ada kunci tersegel/);
+});
+
+test('buildBotFromEnv: mode t3n-agent memakai vault agen (bukan vault lokal)', async () => {
+  const prevKey = process.env.T3N_AGENT_API_KEY;
+  const prevToken = process.env.TELEGRAM_BOT_TOKEN;
+  process.env.T3N_AGENT_API_KEY = 't3n_key_test.abc';
+  process.env.TELEGRAM_BOT_TOKEN = '123:abc';
+  try {
+    const { fetchImpl } = mockAgentInvokeFetch({ hasKey: true });
+    const { agent, mode } = buildBotFromEnv({ fetchImpl });
+    assert.equal(mode, 't3n-agent');
+    assert.equal(agent.vault.kind, 't3n-agent');
+  } finally {
+    if (prevKey === undefined) delete process.env.T3N_AGENT_API_KEY;
+    else process.env.T3N_AGENT_API_KEY = prevKey;
+    if (prevToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+    else process.env.TELEGRAM_BOT_TOKEN = prevToken;
+  }
 });
 
 // ---------------------------------------------------------------------------

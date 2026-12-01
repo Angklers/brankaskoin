@@ -15,13 +15,15 @@ import { CmcClient } from './prices.js';
 import { BrankasKoinAgent } from './agent.js';
 import { createLocalVault } from './sealed.js';
 import { createBot, createTelegramSender } from './bot.js';
-import { createHoldingsSourceFromEnv } from './t3n-agent.js';
+import { createHoldingsSourceFromEnv, createAgentVaultFromEnv } from './t3n-agent.js';
 
-export function buildAgent({ prices = null, holdingsSource = null } = {}) {
-  const vault = createLocalVault();
+export function buildAgent({ prices = null, holdingsSource = null, vault = null } = {}) {
+  // Vault default: lokal (demo). Jalur agen T3N memakai vault agen
+  // (getSeal menanyakan `check` ke kontrak) — lihat buildBotFromEnv.
+  const v = vault ?? createLocalVault();
   const priceClient = prices ?? new CmcClient();
   const holdings = holdingsSource ?? (async () => []);
-  return new BrankasKoinAgent({ vault, prices: priceClient, holdingsSource: holdings });
+  return new BrankasKoinAgent({ vault: v, prices: priceClient, holdingsSource: holdings });
 }
 
 /**
@@ -100,7 +102,12 @@ export function createServer({ bot, agent, port = 3000, mode = 'local-demo' } = 
 export function buildBotFromEnv({ fetchImpl } = {}) {
   const token = process.env.TELEGRAM_BOT_TOKEN || '';
   const t3nSource = createHoldingsSourceFromEnv(process.env, fetchImpl ? { fetchImpl } : {});
-  const agent = buildAgent({ holdingsSource: t3nSource ?? undefined });
+  // Mode t3n-agent: vault JUGA dari agen (getSeal menanyakan `check` ke
+  // kontrak). Vault lokal di sini akan selalu kosong — kunci pemilik sudah
+  // tersegel di TEE, bukan di memori server — jadi /portofolio akan selalu
+  // gagal "Belum ada kunci tersegel" bila vault tidak diganti.
+  const t3nVault = t3nSource ? createAgentVaultFromEnv(process.env, fetchImpl ? { fetchImpl } : {}) : null;
+  const agent = buildAgent({ holdingsSource: t3nSource ?? undefined, vault: t3nVault ?? undefined });
   const sender = token ? createTelegramSender(token) : (async () => {});
   const bot = createBot({ agent, prices: agent.prices, sendMessage: sender });
   bot._send = sender;

@@ -116,6 +116,139 @@ export async function invokePortfolio({
 }
 
 /**
+ * Panggil fungsi `check` kontrak vault lewat agen (stateless invoke).
+ * Menanyakan satu rule, `has_key`, dan mengembalikan boolean: apakah ada
+ * kunci tersegel untuk data owner (`pii_did`) ini. Kontrak hanya
+ * mengembalikan `answers`, bukan seal-nya — exchange + fingerprint diambil
+ * dari hasil invoke `portfolio` oleh holdingsSource (lihat bawah).
+ * Bentuk respons diterima dalam tiga bungkus: `{ answers: {...} }` langsung,
+ * `{ result: { answers: {...} } }`, atau `{ result: { has_key } }` / flat.
+ * Melempar bila HTTP bukan 2xx (tanpa menyertakan body — apiKey tidak pernah
+ * muncul di error).
+ */
+export async function invokeCheck({
+  apiKey,
+  baseUrl = T3N_NODE_URL,
+  contractId,
+  contractVersion = VAULT_VERSION,
+  piiDid,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 30000,
+} = {}) {
+  if (!apiKey) {
+    throw new T3nNotConfigured(
+      'invokeCheck butuh apiKey agen (T3N_AGENT_API_KEY). ' +
+        'Jalankan scripts/org-agent-setup.mjs dulu, lalu simpan apiKey ke Secure Vault.',
+    );
+  }
+  if (!contractId) throw new Error('invokeCheck butuh contractId (z:<tid>:brankaskoin-vault).');
+  if (!piiDid) throw new Error('invokeCheck butuh piiDid (DID data owner).');
+  const url = `${String(baseUrl).replace(/\/$/, '')}/api/invoke`;
+  let res;
+  try {
+    res = await fetchImpl(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-T3N-Api-Key': apiKey },
+      body: JSON.stringify({
+        contract_id: contractId,
+        contract_version: contractVersion,
+        function_name: 'check',
+        pii_did: piiDid,
+        input: { rules: { has_key: true } },
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    throw new Error(`invoke() check gagal di transport: ${err?.message ?? err} (apiKey tidak disertakan)`);
+  }
+  if (!res.ok) {
+    throw new Error(
+      `invoke() check ditolak: HTTP ${res.status} (apiKey tidak disertakan; ` +
+        'bila 403, bedakan tidak-didelegasi vs kredit-habis via checkDelegation)',
+    );
+  }
+  let body = await res.json().catch(() => null);
+  if (typeof body === 'string') {
+    try {
+      body = JSON.parse(body);
+    } catch {
+      throw new Error('invoke() check: respons bukan JSON yang valid.');
+    }
+  }
+  const answers =
+    body?.answers ?? body?.result?.answers ?? body?.result ?? body ?? null;
+  if (!answers || typeof answers !== 'object' || typeof answers.has_key !== 'boolean') {
+    throw new Error('invoke() check: respons tanpa jawaban has_key.');
+  }
+  return answers.has_key;
+}
+
+/**
+ * Vault untuk jalur agen T3N: `getSeal` menanyakan `check` lewat agen
+ * (stateless invoke) dan mengembalikan seal penanda bila kunci pemilik sudah
+ * tersegel di TEE. `exchange` + `keyFingerprint` sengaja null di sini —
+ * `check` tidak mengembalikannya — dan diisi holdingsSource dari hasil
+ * invoke `portfolio` sebelum agent membacanya (lihat createAgentHoldingsSource).
+ * `storeSeal` / `forgetSeal` melempar: agen hanya didelegasi `portfolio` +
+ * `check`; menyegel/menghapus kunci hanya bisa lewat sesi pemilik.
+ */
+export function createAgentVault({
+  apiKey,
+  ownerDid = DEFAULT_OWNER_DID,
+  baseUrl = T3N_NODE_URL,
+  contractVersion = VAULT_VERSION,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  if (!apiKey) {
+    throw new T3nNotConfigured(
+      'Jalur agen T3N butuh T3N_AGENT_API_KEY. Tanpa ini, server memakai holdings mock seperti dulu.',
+    );
+  }
+  const contractId = contractNameFor(ownerDid);
+  return {
+    kind: 't3n-agent',
+    async getSeal(userDid) {
+      const hasKey = await invokeCheck({
+        apiKey,
+        baseUrl,
+        contractId,
+        contractVersion,
+        piiDid: ownerDid,
+        fetchImpl,
+      });
+      if (!hasKey) return null;
+      return { userDid, exchange: null, keyFingerprint: null };
+    },
+    async storeSeal() {
+      throw new Error(
+        'Kunci tidak bisa disegel dari bot — kunci pemilik sudah tersegel di TEE. /kunci hanya untuk demo lokal.',
+      );
+    },
+    async forgetSeal() {
+      throw new Error(
+        'Segel kunci tidak bisa dihapus dari bot — agen hanya didelegasi portfolio + check. Hapus lewat sesi pemilik bila perlu.',
+      );
+    },
+  };
+}
+
+/**
+ * Bangun vault agen dari env — dipakai src/server.js. Mengembalikan `null`
+ * bila T3N_AGENT_API_KEY tidak diset (server lalu memakai vault lokal).
+ * TIDAK PERNAH melempar karena env kosong.
+ */
+export function createAgentVaultFromEnv(env = process.env, deps = {}) {
+  const apiKey = env.T3N_AGENT_API_KEY || '';
+  if (!apiKey) return null;
+  return createAgentVault({
+    apiKey,
+    ownerDid: env.T3N_TENANT_DID || DEFAULT_OWNER_DID,
+    baseUrl: env.T3N_NODE_URL || T3N_NODE_URL,
+    ...deps,
+  });
+}
+
+/**
  * holdingsSource untuk BrankasKoinAgent yang memanggil kontrak LEWAT agen:
  * `async (userDid, seal) => [{ symbol, amount }]`.
  *
@@ -154,6 +287,14 @@ export function createAgentHoldingsSource({
       throw new Error(
         `Hasil invoke exchange-nya ${portfolio.exchange}, seal-nya ${seal.exchange} — tidak cocok, batal.`,
       );
+    }
+    // Isi seal dari hasil invoke: `check` hanya mengembalikan has_key, jadi
+    // exchange + fingerprint seal datang dari sini (agent membacanya setelah
+    // holdingsSource dipanggil). Seal diteruskan by-reference, jadi mutasi
+    // ini terlihat oleh agent.getPortfolio.
+    if (seal && typeof seal === 'object') {
+      if (!seal.exchange) seal.exchange = portfolio.exchange ?? null;
+      if (!seal.keyFingerprint) seal.keyFingerprint = portfolio.key_fingerprint ?? null;
     }
     return portfolio.assets.map((a) => ({ symbol: String(a.symbol).toUpperCase(), amount: Number(a.amount) }));
   };

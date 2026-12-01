@@ -130,8 +130,12 @@ export function createBot({ agent, prices, sendMessage }) {
         }
       }
       case '/hapuskunci': {
-        const deleted = await agent.forgetKey(userDid);
-        return deleted ? 'Segel kunci dihapus.' : 'Tidak ada segel kunci untuk dihapus.';
+        try {
+          const deleted = await agent.forgetKey(userDid);
+          return deleted ? 'Segel kunci dihapus.' : 'Tidak ada segel kunci untuk dihapus.';
+        } catch (err) {
+          return `Tidak bisa menghapus segel kunci: ${err.message}`;
+        }
       }
       default:
         return 'Perintah tidak dikenal. Ketik /bantuan untuk daftar perintah.';
