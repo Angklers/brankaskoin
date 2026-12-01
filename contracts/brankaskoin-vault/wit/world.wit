@@ -1,0 +1,42 @@
+// Host interfaces transcribed for the T3N public testnet release
+// (Trinity testnet-v1.0.12: host:interfaces@2.4.0, host:tenant@2.0.0) —
+// see wit/deps/ and wit/README.md. These are the imports of the
+// `tenant-http-placeholders` world: the tenant-base imports plus HTTP
+// with server-resolved placeholders. The contract never uses a
+// `{{secret.*}}` placeholder (rejected by the host); it reads the
+// exchange key/secret from its secrets map with kv-store and HMAC-signs
+// in-contract. Re-verify against the Trinity release you deploy to if
+// it changes. Builds with `cargo build --target wasm32-wasip2 --release`.
+package z:brankaskoin-vault@0.1.0;
+
+// tenant-http-placeholders: the vault can call out (exchange balances with a
+// sealed-secret placeholder, CMC prices without one), but it can never log or
+// return a secret value.
+world brankaskoin-vault {
+  import host:tenant/tenant-context@2.0.0;
+  import host:interfaces/logging@2.4.0;
+  import host:interfaces/kv-store@2.4.0;
+  import host:interfaces/http-with-placeholders@2.4.0;
+
+  export contracts;
+}
+
+interface contracts {
+  record generic-input {
+    input:        option<list<u8>>,
+    user-profile: option<list<u8>>,
+    context:      option<list<u8>>,
+  }
+
+  // The customer seals their exchange key (fingerprint + secret reference
+  // only — the raw key is seeded separately into z:<tid>:secrets and is
+  // never passed to this contract). Refused on a delegated call.
+  store:     func(req: generic-input) -> result<list<u8>, string>;
+  // Compute the portfolio inside the enclave and return aggregates only
+  // (per-asset IDR values + total). Never returns a key or a secret.
+  portfolio: func(req: generic-input) -> result<list<u8>, string>;
+  // Yes/no answers about the calling customer's portfolio. Never a value.
+  check:     func(req: generic-input) -> result<list<u8>, string>;
+  // The customer deletes their own seal. Refused on a delegated call.
+  forget:    func(req: generic-input) -> result<list<u8>, string>;
+}

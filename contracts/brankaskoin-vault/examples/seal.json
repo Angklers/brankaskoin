@@ -1,0 +1,1 @@
+{"seal":{"exchange":"binance","key_fingerprint":"0123456789abcdef","read_only":true,"secret_ref":"secrets:exchange-api-key:binance:0123456789abcdef"}}

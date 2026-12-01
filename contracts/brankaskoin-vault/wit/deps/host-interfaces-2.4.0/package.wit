@@ -1,0 +1,137 @@
+// Transcribed host interface definitions for the T3N public testnet
+// release (Trinity testnet-v1.0.12, host:interfaces@2.4.0).
+//
+// Provenance: these definitions were transcribed from the host interface
+// text published with that release (read in full during stage 2), keeping
+// only the three interfaces this contract's world imports
+// (`http-with-placeholders`, `logging`, `kv-store`). They are interface
+// definitions (function names, types, versions) — not copied code —
+// written here so `cargo build --target wasm32-wasip2 --release` can run
+// on a machine without the Trinity repo checked out. The upstream
+// download was unavailable at build time (release tag 404, git trees API
+// 403 — not retried). Before registering the contract on a live T3N node,
+// re-verify these shapes against the Trinity release that node runs; a
+// mismatch fails at link/registration time, not at build time.
+//
+// Key semantics the contract relies on:
+// - `http-with-placeholders` substitutes ONLY `{{profile.<field>}}`
+//   markers from the calling user's profile (gated by the contract
+//   manifest's `placeholder_allowlist`). `{{secrets.<x>}}` and any other
+//   namespace is rejected with `placeholder-denied` regardless of the
+//   manifest. Egress is gated by the contract's `http_allow_list`.
+// - `kv-store` maps are logical (`map-name` + `key`); the host combines
+//   them into one physical key internally.
+
+package host:interfaces@2.4.0;
+
+interface http-with-placeholders {
+  enum verb {
+    get,
+    post,
+    put,
+    patch,
+    delete
+  }
+
+  record request {
+    method: verb,
+    url: string,
+    headers: option<list<tuple<string, string>>>,
+    payload: option<list<u8>>
+  }
+
+  record response {
+    code: u16,
+    payload: list<u8>
+  }
+
+  variant http-error {
+    /// Target host is not on the contract's `http_allow_list`. Payload
+    /// is the offending host string for operator diagnostics.
+    egress-denied(string),
+    /// A placeholder referenced a namespace other than `profile`, used
+    /// a malformed marker, OR named a field that is NOT on the
+    /// contract's `placeholder_allowlist.profile` set. Payload
+    /// identifies the offending marker.
+    placeholder-denied(string),
+    /// A `{{profile.<field>}}` marker resolved to no value on the
+    /// calling user's profile. Payload names the field.
+    placeholder-unknown(string),
+    /// The current execution has no `pii_did` bound (admin / bootstrap /
+    /// unauthenticated path). No wall-clock fallback, no admin override.
+    placeholder-no-user-context,
+    /// Upstream HTTP failure (transport, TLS, parse). Payload is a
+    /// short reason string; PII is NEVER included.
+    upstream-error(string),
+  }
+
+  call: func(request: request) -> result<response, http-error>;
+}
+
+interface logging {
+  /// Log a message to the console
+  info: func(message: string) -> result<_, string>;
+
+  /// Log a debug message
+  debug: func(message: string) -> result<_, string>;
+
+  /// Log an error message
+  error: func(message: string) -> result<_, string>;
+
+  /// A permanent, per-user audit event. Host stamps the
+  /// subject/actor/vc_id from the verified dispatch context; the guest
+  /// supplies only the content. No-op outside a tenant-dispatched call.
+  record audit-event {
+    action: string,
+    target: string,
+    outcome: string,
+    details: option<string>,
+  }
+
+  audit: func(event: audit-event) -> result<_, string>;
+}
+
+/// Key-value store for CCF-backed contract state. Data is organised into
+/// logical maps (e.g. `"users"`, `"auth"`). The host combines `map-name` +
+/// `key` into a single physical key internally.
+interface kv-store {
+    get: func(map-name: string, key: list<u8>) -> result<option<list<u8>>, string>;
+    put: func(map-name: string, key: list<u8>, value: list<u8>) -> result<_, string>;
+    /// Remove the entry for `map-name`/`key`. Returns `true` if a value
+    /// existed before deletion, `false` if the key was already absent.
+    delete: func(map-name: string, key: list<u8>) -> result<bool, string>;
+    /// Set an application-defined claims digest for this transaction.
+    /// The digest must be exactly 32 bytes (SHA-256).
+    set-claims-digest: func(digest: list<u8>) -> result<_, string>;
+
+    /// Half-open range scan `[start, end)` over `map-name`, returning
+    /// `(key, value)` pairs in lexicographic order. `limit > 0` caps the
+    /// result count; a `limit` of `0` is rejected. One-shot — no cursor.
+    scan: func(
+        map-name: string,
+        start: list<u8>,
+        end: list<u8>,
+        limit: u32,
+    ) -> result<list<tuple<list<u8>, list<u8>>>, string>;
+
+    /// Count the keys in the half-open range `[start, end)` over
+    /// `map-name` without materialising them. `max-keys` bounds the walk;
+    /// the host stops there and reports `saturated`, so a caller cannot
+    /// pin a node by counting an unbounded range. A `max-keys` of `0` is
+    /// rejected.
+    range-count: func(
+        map-name: string,
+        start: list<u8>,
+        end: list<u8>,
+        max-keys: u64,
+    ) -> result<range-count-result, string>;
+
+    /// Outcome of a `range-count` walk.
+    record range-count-result {
+        /// Keys counted in `[start, end)`, capped at `max-keys`.
+        count: u64,
+        /// `true` when the walk stopped on `max-keys` rather than on
+        /// the end of the range — the count is a floor, not the total.
+        saturated: bool,
+    }
+}

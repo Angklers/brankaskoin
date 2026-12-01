@@ -1,0 +1,70 @@
+// Transcribed host interface definitions for the T3N public testnet
+// release (Trinity testnet-v1.0.12, host:tenant@2.0.0).
+//
+// Provenance: these definitions were transcribed from the host interface
+// text published with that release (read in full during stage 2), keeping
+// only the interfaces this contract's world imports. They are interface
+// definitions (function names, types, versions) — not copied code —
+// written here so `cargo build --target wasm32-wasip2 --release` can run
+// on a machine without the Trinity repo checked out. The upstream
+// download was unavailable at build time (release tag 404, git trees API
+// 403 — not retried). Before registering the contract on a live T3N node,
+// re-verify these shapes against the Trinity release that node runs; a
+// mismatch fails at link/registration time, not at build time.
+
+package host:tenant@2.0.0;
+
+interface tenant-context {
+    /// A verb held on a scope path. Only `read` is consulted by any gate.
+    enum access {
+        read,
+        write,
+        delete,
+    }
+
+    /// One permission: a canonical org-data path and the verbs held on it.
+    record scope {
+        path: string,
+        access: list<access>,
+    }
+
+    /// Tenant DID under which this contract is running. The 20-byte raw
+    /// `CompactDid` shape — same as user / organisation DIDs.
+    tenant-did: func() -> list<u8>;
+
+    /// Stable interned id of the running contract (a `u32`).
+    contract-id: func() -> u32;
+
+    /// The subject DID of the call — the user on whose behalf the action
+    /// executes. On delegated calls this is the member DID, not the agent.
+    /// `None` for non-Session-API paths.
+    calling-user-did: func() -> option<list<u8>>;
+
+    /// The authenticated session DID actually making the call — the agent
+    /// on delegated calls; equal to `calling-user-did` on direct calls.
+    authenticated-did: func() -> option<list<u8>>;
+
+    /// True iff `calling-user-did` and `authenticated-did` are both
+    /// present and differ.
+    is-delegated: func() -> bool;
+
+    /// The org-data permissions the subject delegated to the acting agent
+    /// for THIS contract and the EXECUTING function. Empty on a
+    /// non-delegated (self) call.
+    delegated-scopes: func() -> list<scope>;
+
+    /// The contract functions the subject delegated to the acting agent
+    /// for THIS contract. Empty on a non-delegated (self) call; `["*"]`
+    /// means every function.
+    delegated-functions: func() -> list<string>;
+
+    /// Cluster-wide monotonic timestamp (seconds) pinned by the
+    /// dispatcher. Same source the system contracts read via
+    /// `host:interfaces/clock` — surfaced here so tenant contracts don't
+    /// pull in the broader clock interface for a one-call need.
+    cluster-timestamp-secs: func() -> u64;
+
+    /// Current store sequence number. Useful for audit / replay
+    /// correlation.
+    seq-no: func() -> u64;
+}
