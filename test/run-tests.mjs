@@ -35,7 +35,7 @@ import {
 } from '../src/sealed.js';
 import { BrankasKoinAgent } from '../src/agent.js';
 import { createBot } from '../src/bot.js';
-import { createServer, buildAgent } from '../src/server.js';
+import { createServer, createRequestHandler, buildAgent } from '../src/server.js';
 import { connectT3n, connectT3nOtp, createFileOtpCodeReader, VAULT_TAIL, T3N_DOCS } from '../src/t3n.js';
 import {
   createAgentHoldingsSource,
@@ -626,6 +626,64 @@ test('server: POST /webhook menjalankan bot dan menjawab 200', async () => {
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+// Panggil handler langsung dengan req/res palsu (tanpa server HTTP) —
+// dipakai untuk menguji bentuk URL rewrite Vercel.
+async function callHandler(handler, { method = 'GET', url = '/', body = null } = {}) {
+  const chunks = body ? [Buffer.from(typeof body === 'string' ? body : JSON.stringify(body))] : [];
+  const req = {
+    method,
+    url,
+    headers: { host: 'brankaskoin.vercel.app' },
+    [Symbol.asyncIterator]: async function* () { for (const c of chunks) yield c; },
+  };
+  let status;
+  let payload = '';
+  const res = {
+    writeHead(c) { status = c; },
+    end(b) { payload = b ?? ''; },
+  };
+  await handler(req, res);
+  return { status, body: payload };
+}
+
+test('server: routing tahan rewrite Vercel (/api/index?path=...)', async () => {
+  const agent = buildAgent({ prices: mockPrices, holdingsSource: mockHoldingsSource });
+  const sent = [];
+  const bot = createBot({ agent, prices: mockPrices, sendMessage: async (c, t) => sent.push({ c, t }) });
+  bot._send = async (c, t) => sent.push({ c, t });
+  const handler = createRequestHandler({ bot, agent, mode: 'local-demo' });
+
+  // Path asli (direct-run / Express).
+  let r = await callHandler(handler, { url: '/health' });
+  assert.equal(r.status, 200);
+  assert.equal(JSON.parse(r.body).ok, true);
+  r = await callHandler(handler, { url: '/' });
+  assert.equal(r.status, 200);
+  assert.match(r.body, /BrankasKoin/);
+
+  // Bentuk rewrite Vercel: /api/index?path=...
+  r = await callHandler(handler, { url: '/api/index?path=health' });
+  assert.equal(r.status, 200);
+  assert.equal(JSON.parse(r.body).ok, true);
+  r = await callHandler(handler, { url: '/api/index?path=' });
+  assert.equal(r.status, 200);
+  assert.match(r.body, /BrankasKoin/);
+  r = await callHandler(handler, { method: 'POST', url: '/api/index?path=webhook', body: fakeUpdate('/bantuan') });
+  assert.equal(r.status, 200);
+  assert.equal(JSON.parse(r.body).ok, true);
+  assert.equal(sent.length, 1);
+
+  // Bentuk langsung /api/index/<path>.
+  r = await callHandler(handler, { url: '/api/index/health' });
+  assert.equal(r.status, 200);
+  assert.equal(JSON.parse(r.body).ok, true);
+
+  // Rute tak dikenal tetap 404.
+  r = await callHandler(handler, { url: '/api/index?path=foo' });
+  assert.equal(r.status, 404);
+  assert.equal(JSON.parse(r.body).ok, false);
 });
 
 // ---------------------------------------------------------------------------

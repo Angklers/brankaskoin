@@ -35,13 +35,25 @@ export function createRequestHandler({ bot, agent, mode = 'local-demo' } = {}) {
   const vaultLabel = mode === 't3n-agent' ? 't3n-tee' : 'local-test-only-NOT-A-TEE';
   return async (req, res) => {
     const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+    // Rute dinormalisasi: Vercel rewrite /(.*) -> /api/index?path=$1
+    // membuat function biasa menerima URL tujuan (/api/index), bukan path
+    // asli — path asli dibawa di ?path=. Direct-run / Express menerima
+    // path asli langsung. Ketiga bentuk ini dirutekan sama:
+    //   /health  |  /api/index?path=health  |  /api/index/health
+    let route = url.pathname;
+    if (route === '/api/index') {
+      const p = url.searchParams.get('path');
+      route = p ? `/${p}` : '/';
+    } else if (route.startsWith('/api/index/')) {
+      route = `/${route.slice('/api/index/'.length)}`;
+    }
     try {
-      if (req.method === 'GET' && url.pathname === '/health') {
+      if (req.method === 'GET' && route === '/health') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: true, mode, vault: vaultLabel, startedAt, time: new Date().toISOString() }));
         return;
       }
-      if (req.method === 'GET' && url.pathname === '/') {
+      if (req.method === 'GET' && route === '/') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(`<!DOCTYPE html><html lang="id"><head><meta charset="utf-8"><title>BrankasKoin</title></head><body>
 <h1>🔒 BrankasKoin</h1>
@@ -52,7 +64,7 @@ export function createRequestHandler({ bot, agent, mode = 'local-demo' } = {}) {
 </body></html>`);
         return;
       }
-      if (req.method === 'POST' && url.pathname === '/webhook') {
+      if (req.method === 'POST' && route === '/webhook') {
         const chunks = [];
         for await (const chunk of req) chunks.push(chunk);
         const update = JSON.parse(Buffer.concat(chunks).toString('utf8'));
